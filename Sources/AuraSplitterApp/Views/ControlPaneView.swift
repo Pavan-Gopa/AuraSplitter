@@ -301,6 +301,20 @@ struct ControlPaneView: View {
             .pickerStyle(.segmented)
             .disabled(backend.isBusy)
 
+            if settings.outputFormat == "FLAC" {
+                Stepper(value: $settings.flacCompressionLevel, in: 0...12, step: 1) {
+                    HStack {
+                        Text("FLAC Compression")
+                        Spacer()
+                        Text("\(settings.flacCompressionLevel)")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(backend.isBusy)
+                .help("FLAC compression level (0-12, default 5).")
+            }
+
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Chunk")

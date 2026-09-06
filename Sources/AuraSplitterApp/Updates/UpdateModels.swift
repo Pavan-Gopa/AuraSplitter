@@ -113,6 +113,14 @@ enum UpdateConstants {
         }
         return URL(string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases/latest")!
     }
+    /// Overridable for testing (AURA_UPDATES_ATOM_URL); defaults to GitHub Releases Atom feed.
+    static var releasesAtomURL: URL {
+        if let raw = ProcessInfo.processInfo.environment["AURA_UPDATES_ATOM_URL"],
+           let url = URL(string: raw) {
+            return url
+        }
+        return URL(string: "https://github.com/\(repoOwner)/\(repoName)/releases.atom")!
+    }
     static let autoCheckDefaultsKey = "AuraSplitter.autoCheckUpdates"
     static let lastCheckDefaultsKey = "AuraSplitter.lastUpdateCheckAt"
     static let autoCheckIntervalSeconds: TimeInterval = 6 * 60 * 60

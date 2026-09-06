@@ -25,6 +25,30 @@ final class SemanticVersionTests: XCTestCase {
 }
 
 final class GitHubReleaseParsingTests: XCTestCase {
+
+final class MockURLProtocol: URLProtocol {
+    static var requestHandler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let handler = Self.requestHandler else {
+            XCTFail("Missing MockURLProtocol requestHandler")
+            return
+        }
+        do {
+            let (response, data) = try handler(request)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+}
     private func payload(assets: [[String: Any]], body: String = "", draft: Bool = false) -> Data {
         let obj: [String: Any] = [
             "tag_name": "v9.9.9",
@@ -65,6 +89,125 @@ final class GitHubReleaseParsingTests: XCTestCase {
         ]
         XCTAssertNil(try GitHubReleaseChecker.parse(data: payload(assets: dmgOnly)))
         XCTAssertNil(try GitHubReleaseChecker.parse(data: payload(assets: [], draft: true)))
+    }
+
+    func testDefaultSessionIsEphemeralAndCookieless() {
+        let checker = GitHubReleaseChecker()
+        let config = checker.session.configuration
+        XCTAssertEqual(config.httpCookieAcceptPolicy, .never)
+        XCTAssertFalse(config.httpShouldSetCookies)
+    }
+
+    func testFormatErrorMessageSurfacesJSONMessageAndRateLimit() {
+        let json = #"{"message":"API rate limit exceeded for 127.0.0.1"}"#.data(using: .utf8)!
+        let url = URL(string: "https://api.github.com")!
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: 403,
+            httpVersion: nil,
+            headerFields: ["x-ratelimit-remaining": "0"]
+        )!
+        let formatted = GitHubReleaseChecker.formatErrorMessage(statusCode: 403, data: json, http: response)
+        XCTAssertTrue(formatted.contains("403"))
+        XCTAssertTrue(formatted.contains("API rate limit exceeded for 127.0.0.1"))
+        XCTAssertTrue(formatted.contains("(x-ratelimit-remaining: 0)"))
+    }
+
+    func testAtomFallbackYieldsAppReleaseInfoForSampleFeed() throws {
+        let sampleAtom = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>Release notes</title>
+          <entry>
+            <id>tag:github.com,2008:Repository/123/v1.1.7-beta.1</id>
+            <link rel="alternate" type="text/html" href="https://github.com/Pavan-Gopa/AuraSplitter/releases/tag/v1.1.7-beta.1"/>
+            <title>AuraSplitter 1.1.7 Beta</title>
+            <content type="html">&lt;p&gt;Prerelease&lt;/p&gt;</content>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/123/v1.1.6</id>
+            <link rel="alternate" type="text/html" href="https://github.com/Pavan-Gopa/AuraSplitter/releases/tag/v1.1.6"/>
+            <title>AuraSplitter 1.1.6</title>
+            <content type="html">&lt;p&gt;sha256(AuraSplitter-1.1.6-arm64.zip) = 9b311c2625650384d442a2611e833c9f651d2839258d692fcc0da69c37cf97d2&lt;/p&gt;</content>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/123/v1.1.5</id>
+            <link rel="alternate" type="text/html" href="https://github.com/Pavan-Gopa/AuraSplitter/releases/tag/v1.1.5"/>
+            <title>AuraSplitter 1.1.5</title>
+            <content type="html">&lt;p&gt;Old version&lt;/p&gt;</content>
+          </entry>
+        </feed>
+        """.data(using: .utf8)!
+
+        let release = try XCTUnwrap(GitHubReleaseChecker.parseAtom(data: sampleAtom))
+        XCTAssertEqual(release.tagName, "v1.1.6")
+        XCTAssertEqual(release.version.displayString, "1.1.6")
+        XCTAssertEqual(release.title, "AuraSplitter 1.1.6")
+        XCTAssertEqual(
+            release.downloadURL.absoluteString,
+            "https://github.com/Pavan-Gopa/AuraSplitter/releases/download/v1.1.6/AuraSplitter-1.1.6-arm64.zip"
+        )
+        XCTAssertEqual(
+            release.zipSHA256,
+            "9b311c2625650384d442a2611e833c9f651d2839258d692fcc0da69c37cf97d2"
+        )
+        XCTAssertNil(release.downloadSizeBytes)
+    }
+
+    func testLatestReleaseSurfaces403BodyWhenAtomFails() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let checker = GitHubReleaseChecker(session: session)
+
+        MockURLProtocol.requestHandler = { req in
+            if req.url?.path.contains("releases.atom") == true {
+                return (HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!, Data())
+            }
+            let body = #"{"message":"API rate limit exceeded for 127.0.0.1"}"#.data(using: .utf8)!
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 403, httpVersion: nil, headerFields: ["x-ratelimit-remaining": "0"])!
+            return (resp, body)
+        }
+
+        do {
+            _ = try await checker.latestRelease()
+            XCTFail("Expected 403 error to be thrown")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("API rate limit exceeded for 127.0.0.1"))
+            XCTAssertTrue(error.localizedDescription.contains("x-ratelimit-remaining: 0"))
+        }
+    }
+
+    func testLatestReleaseFallsBackToAtomOn403() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let checker = GitHubReleaseChecker(session: session)
+
+        let sampleAtom = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>tag:github.com,2008:Repository/123/v1.1.6</id>
+            <link rel="alternate" type="text/html" href="https://github.com/Pavan-Gopa/AuraSplitter/releases/tag/v1.1.6"/>
+            <title>AuraSplitter 1.1.6</title>
+            <content type="html">&lt;p&gt;Release notes&lt;/p&gt;</content>
+          </entry>
+        </feed>
+        """.data(using: .utf8)!
+
+        MockURLProtocol.requestHandler = { req in
+            if req.url?.path.contains("releases.atom") == true {
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, sampleAtom)
+            }
+            let body = #"{"message":"API rate limit exceeded"}"#.data(using: .utf8)!
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 403, httpVersion: nil, headerFields: ["x-ratelimit-remaining": "0"])!
+            return (resp, body)
+        }
+
+        let release = try await checker.latestRelease()
+        XCTAssertEqual(release?.tagName, "v1.1.6")
+        XCTAssertEqual(release?.version.displayString, "1.1.6")
     }
 }
 

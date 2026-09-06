@@ -157,6 +157,13 @@ struct ContentView: View {
                 applyProcessPreset(selectedProcessPresetID)
             }
             ensureSelectedModelIsVisible()
+            restorePersistedAudioFormat()
+        }
+        .onChange(of: settings.outputFormat) { newFormat in
+            UserDefaults.standard.set(newFormat, forKey: "AuraSplitter.outputFormat")
+        }
+        .onChange(of: settings.flacCompressionLevel) { newLevel in
+            UserDefaults.standard.set(newLevel, forKey: "AuraSplitter.flacCompressionLevel")
         }
         .onChange(of: backend.presets.map(\.id)) { _ in
             // Catalog finished loading after launch.
@@ -344,7 +351,17 @@ struct ContentView: View {
 
     private func applyProcessPreset(_ presetID: String) {
         guard let preset = processPresetStore.preset(id: presetID) else { return }
-        preset.snapshot.apply(to: &settings)
+        preset.apply(to: &settings)
+    }
+
+    private func restorePersistedAudioFormat() {
+        if let savedFormat = UserDefaults.standard.string(forKey: "AuraSplitter.outputFormat"), !savedFormat.isEmpty {
+            settings.outputFormat = savedFormat
+        }
+        if UserDefaults.standard.object(forKey: "AuraSplitter.flacCompressionLevel") != nil {
+            let savedLevel = UserDefaults.standard.integer(forKey: "AuraSplitter.flacCompressionLevel")
+            settings.flacCompressionLevel = min(max(0, savedLevel), 12)
+        }
     }
 
     private func unsavedWorkReasons() -> [String] {

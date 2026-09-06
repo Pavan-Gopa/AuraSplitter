@@ -17,7 +17,9 @@ struct GitHubReleaseChecker: ReleaseChecking {
         if let session {
             self.session = session
         } else {
-            let config = URLSessionConfiguration.default
+            let config = URLSessionConfiguration.ephemeral
+            config.httpCookieAcceptPolicy = .never
+            config.httpShouldSetCookies = false
             config.timeoutIntervalForRequest = 20
             config.timeoutIntervalForResource = 60
             config.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -30,21 +32,56 @@ struct GitHubReleaseChecker: ReleaseChecking {
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("AuraSplitter-Updater", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw UpdateError.network("GitHub returned a non-HTTP response")
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw UpdateError.network("GitHub returned a non-HTTP response")
+            }
+            switch http.statusCode {
+            case 200:
+                return try GitHubReleaseChecker.parse(data: data)
+            case 404:
+                return nil // No published releases yet.
+            case 403, 429:
+                if let fallback = try? await fetchAtomFallback() {
+                    return fallback
+                }
+                throw UpdateError.network(Self.formatErrorMessage(statusCode: http.statusCode, data: data, http: http))
+            default:
+                throw UpdateError.network(Self.formatErrorMessage(statusCode: http.statusCode, data: data, http: http))
+            }
+        } catch let error as UpdateError {
+            throw error
+        } catch {
+            if let fallback = try? await fetchAtomFallback() {
+                return fallback
+            }
+            throw UpdateError.network(error.localizedDescription)
         }
-        switch http.statusCode {
-        case 200:
-            break
-        case 404:
-            return nil // No published releases yet.
-        default:
-            throw UpdateError.network("GitHub API returned HTTP \(http.statusCode)")
-        }
-        return try GitHubReleaseChecker.parse(data: data)
     }
 
+    private func fetchAtomFallback() async throws -> AppReleaseInfo? {
+        var request = URLRequest(url: UpdateConstants.releasesAtomURL)
+        request.setValue("application/atom+xml", forHTTPHeaderField: "Accept")
+        request.setValue("AuraSplitter-Updater", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            return nil
+        }
+        return try GitHubReleaseChecker.parseAtom(data: data)
+    }
+
+    static func formatErrorMessage(statusCode: Int, data: Data, http: HTTPURLResponse) -> String {
+        var msg = "GitHub API returned HTTP \(statusCode)"
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let message = json["message"] as? String, !message.isEmpty {
+            msg += ": \(message)"
+        }
+        if let remaining = http.value(forHTTPHeaderField: "x-ratelimit-remaining") ?? (http.allHeaderFields["x-ratelimit-remaining"] as? String) {
+            msg += " (x-ratelimit-remaining: \(remaining))"
+        }
+        return msg
+    }
     enum UpdateError: LocalizedError {
         case network(String)
         case malformedPayload(String)
@@ -84,6 +121,48 @@ struct GitHubReleaseChecker: ReleaseChecking {
         )
     }
 
+    static func parseAtom(data: Data) throws -> AppReleaseInfo? {
+        let entries = AtomFeedParser().parse(data: data)
+        var candidates: [(version: SemanticVersion, tag: String, entry: AtomFeedParser.Entry)] = []
+
+        for entry in entries {
+            var tag: String? = nil
+            if let range = entry.linkHref.range(of: "/releases/tag/") {
+                tag = String(entry.linkHref[range.upperBound...])
+            } else if let lastSlash = entry.id.lastIndex(of: "/") {
+                tag = String(entry.id[entry.id.index(after: lastSlash)...])
+            }
+            guard let rawTag = tag?.removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTag.isEmpty else {
+                continue
+            }
+            guard let version = SemanticVersion(string: rawTag), version.prerelease == nil else {
+                continue
+            }
+            candidates.append((version: version, tag: rawTag, entry: entry))
+        }
+
+        guard let best = candidates.max(by: { $0.version < $1.version }) else {
+            return nil
+        }
+
+        let tagName = best.tag
+        let version = best.version
+        let entry = best.entry
+        let zipURLString = "https://github.com/\(UpdateConstants.repoOwner)/\(UpdateConstants.repoName)/releases/download/\(tagName)/AuraSplitter-\(version.displayString)-arm64.zip"
+        let dmgURLString = "https://github.com/\(UpdateConstants.repoOwner)/\(UpdateConstants.repoName)/releases/download/\(tagName)/AuraSplitter-\(version.displayString)-arm64.dmg"
+
+        return AppReleaseInfo(
+            version: version,
+            tagName: tagName,
+            title: entry.title.isEmpty ? tagName : entry.title,
+            notesURL: entry.linkHref.isEmpty ? nil : entry.linkHref,
+            downloadURL: URL(string: zipURLString)!,
+            downloadSizeBytes: nil,
+            zipSHA256: sha256FromBody(entry.content, assetName: "AuraSplitter-\(version.displayString)-arm64.zip"),
+            dmgURL: URL(string: dmgURLString)
+        )
+    }
+
     private static func preferredAsset(from assets: [GitHubAsset], suffix: String) -> GitHubAsset? {
         let matching = assets.filter { $0.name.lowercased().hasSuffix(suffix) && !$0.state.isEmpty && $0.state == "uploaded" }
         // Prefer arm64 builds, then the newest name for determinism.
@@ -101,6 +180,77 @@ struct GitHubReleaseChecker: ReleaseChecking {
               let hexRange = Range(match.range(at: 1), in: body)
         else { return nil }
         return body[hexRange].lowercased()
+    }
+}
+
+final class AtomFeedParser: NSObject, XMLParserDelegate {
+    struct Entry {
+        var id: String = ""
+        var linkHref: String = ""
+        var title: String = ""
+        var content: String = ""
+    }
+
+    private var entries: [Entry] = []
+    private var currentEntry: Entry?
+    private var currentElement = ""
+    private var currentText = ""
+
+    func parse(data: Data) -> [Entry] {
+        let parser = XMLParser(data: data)
+        parser.delegate = self
+        parser.parse()
+        return entries
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        currentElement = elementName
+        currentText = ""
+        if elementName == "entry" {
+            currentEntry = Entry()
+        } else if elementName == "link", currentEntry != nil {
+            if let href = attributeDict["href"] {
+                if attributeDict["rel"] == "alternate" || currentEntry?.linkHref.isEmpty == true {
+                    currentEntry?.linkHref = href
+                }
+            }
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        currentText += string
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didEndElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?
+    ) {
+        if elementName == "entry" {
+            if let entry = currentEntry {
+                entries.append(entry)
+            }
+            currentEntry = nil
+        } else if currentEntry != nil {
+            switch elementName {
+            case "id":
+                currentEntry?.id = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+            case "title":
+                currentEntry?.title = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+            case "content":
+                currentEntry?.content = currentText
+            default:
+                break
+            }
+        }
+        currentElement = ""
     }
 }
 

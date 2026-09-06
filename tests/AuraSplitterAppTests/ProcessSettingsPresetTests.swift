@@ -255,4 +255,22 @@ final class ProcessSettingsPresetTests: XCTestCase {
             "Heavy"
         )
     }
+
+    func testBuiltInFastApplyPreservesPreviouslySelectedFLACFormatAndCompression() {
+        let fast = ProcessSettingsPreset.builtIn.first { $0.id == "builtin.fast" }!
+        var settings = SeparationSettings()
+        settings.outputFormat = "FLAC"
+        settings.flacCompressionLevel = 8
+
+        fast.apply(to: &settings)
+
+        XCTAssertEqual(settings.outputFormat, "FLAC")
+        XCTAssertEqual(settings.flacCompressionLevel, 8)
+        XCTAssertEqual(settings.mdxcSegmentSize, 512)
+        XCTAssertFalse(fast.isDirty(settings: settings))
+        XCTAssertEqual(
+            ProcessSettingsPreset.displayTitle(for: fast.id, in: ProcessSettingsPreset.builtIn, settings: settings),
+            "Fast"
+        )
+    }
 }

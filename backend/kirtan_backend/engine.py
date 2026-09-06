@@ -391,7 +391,9 @@ class MlxSeparatorEngine:
             )
         self._raise_if_cancelled()
         progress("postprocessing", "Conforming stems to source audio format", 0.94, self.runtime_stats())
-        output_files = self._conform_outputs_to_source_format(output_files, source_format)
+        output_files = self._conform_outputs_to_source_format(output_files, source_format, job=job)
+        if job.output_format == "FLAC":
+            output_files = [str(self._ensure_flac_output(Path(f), job)) for f in output_files]
         output_files = self._finalize_output_files(job, output_files, input_path)
         if not output_files:
             raise RuntimeError(
@@ -494,6 +496,7 @@ class MlxSeparatorEngine:
             "overrideModelSegment": bool(job.mdxc_override_model_segment_size),
             "speedMode": job.speed_mode,
             "outputFormat": job.output_format,
+            "flacCompressionLevel": job.flac_compression_level if job.output_format == "FLAC" else None,
             "experimentalFlagsEnabled": len(enabled_flags),
             "experimentalFlags": enabled_flags,
         }
@@ -838,6 +841,7 @@ class MlxSeparatorEngine:
         self,
         output_files,
         source_format: AudioFormatSpec,
+        job: SeparationJob | None = None,
     ) -> list[str]:
         restored = []
         for output_file in output_files or []:
@@ -867,6 +871,7 @@ class MlxSeparatorEngine:
                     channels=source_format.channels,
                     sample_rate=source_format.sample_rate,
                     codec=target_codec,
+                    compression_level=job.flac_compression_level if job else None,
                 )
             restored.append(str(path))
         return restored
@@ -931,6 +936,8 @@ class MlxSeparatorEngine:
             self._write_output_metadata(path, job)
             # Sidecar written again after post_run stats are known (elapsed, RTF, …).
             self._write_run_sidecar(path, job)
+            if job.output_format == "FLAC" and path.suffix.lower() != ".flac":
+                path = self._ensure_flac_output(path, job)
             finalized.append(str(path))
         return finalized
 
@@ -1037,6 +1044,7 @@ class MlxSeparatorEngine:
         channels: int | None,
         sample_rate: int | None,
         codec: str | None = None,
+        compression_level: int | None = None,
     ):
         temp_path = output_path.with_name(f"{output_path.stem}.format.tmp{output_path.suffix}")
         codec = codec or self._source_audio_format(output_path).codec_name or ("flac" if output_path.suffix.lower() == ".flac" else "pcm_f32le")
@@ -1054,6 +1062,9 @@ class MlxSeparatorEngine:
             "-c:a",
             codec,
         ]
+        if codec == "flac" or output_path.suffix.lower() == ".flac":
+            level = 5 if compression_level is None else max(0, min(12, int(compression_level)))
+            command.extend(["-compression_level", str(level)])
         if channels is not None:
             command.extend(["-ac", str(channels)])
         if sample_rate is not None:
@@ -1066,6 +1077,36 @@ class MlxSeparatorEngine:
             temp_path.unlink(missing_ok=True)
             message = (exc.stderr or exc.stdout or str(exc)).strip()
             raise RuntimeError(f"Failed to restore output audio format with ffmpeg: {message}") from exc
+
+    def _ensure_flac_output(self, path: Path, job: SeparationJob) -> Path:
+        if path.suffix.lower() == ".flac":
+            return path
+        target = path.with_suffix(".flac")
+        command = [
+            ffmpeg_bin(),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            str(path),
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-c:a",
+            "flac",
+            "-compression_level",
+            str(job.flac_compression_level),
+            str(target),
+        ]
+        try:
+            subprocess.run(command, check=True, capture_output=True, text=True, timeout=None)
+            path.unlink(missing_ok=True)
+            return target
+        except subprocess.CalledProcessError as exc:
+            target.unlink(missing_ok=True)
+            message = (exc.stderr or exc.stdout or str(exc)).strip()
+            raise RuntimeError(f"Failed to convert output stem to FLAC with ffmpeg: {message}") from exc
 
     def _codec_for_source_format(
         self,
@@ -1156,6 +1197,7 @@ class MlxSeparatorEngine:
             "overrideModelSegment": job.mdxc_override_model_segment_size,
             "speedMode": job.speed_mode,
             "performanceFlags": dict(job.performance_flags or {}),
+            "flacCompressionLevel": job.flac_compression_level if job.output_format == "FLAC" else None,
         }
         if post_run:
             payload.update(

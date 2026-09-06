@@ -23,7 +23,9 @@ struct ProcessSettingsSnapshot: Codable, Equatable {
         performanceFlags = settings.performanceFlags
     }
 
-    func apply(to settings: inout SeparationSettings) {
+    func apply(to settings: inout SeparationSettings, isBuiltIn: Bool = false) {
+        let savedFormat = settings.outputFormat
+        let savedCompression = settings.flacCompressionLevel
         settings.outputFormat = outputFormat
         settings.speedMode = speedMode
         settings.chunkDuration = chunkDuration
@@ -33,6 +35,10 @@ struct ProcessSettingsSnapshot: Codable, Equatable {
         settings.mdxcOverrideModelSegmentSize = mdxcOverrideModelSegmentSize
         settings.saveConvertedSafetensors = saveConvertedSafetensors
         settings.performanceFlags = performanceFlags
+        if isBuiltIn {
+            settings.outputFormat = savedFormat
+            settings.flacCompressionLevel = savedCompression
+        }
     }
 
     // Custom Codable so pre-K1 custom presets (saved without performanceFlags)
@@ -74,6 +80,10 @@ struct ProcessSettingsPreset: Identifiable, Codable, Equatable {
     var title: String
     var snapshot: ProcessSettingsSnapshot
     var isBuiltIn: Bool
+
+    func apply(to settings: inout SeparationSettings) {
+        snapshot.apply(to: &settings, isBuiltIn: isBuiltIn)
+    }
 
     /// First built-in in list order — actual active default is the first *visible* (eye open).
     static let defaultPresetID = "builtin.default"
@@ -155,7 +165,12 @@ struct ProcessSettingsPreset: Identifiable, Codable, Equatable {
     /// True when `settings` diverge from this preset's snapshot
     /// (output format, speed, chunk, segment, overlap, batch, override flags, perf flags).
     func isDirty(settings: SeparationSettings) -> Bool {
-        ProcessSettingsSnapshot(settings: settings) != snapshot
+        if isBuiltIn {
+            var current = ProcessSettingsSnapshot(settings: settings)
+            current.outputFormat = snapshot.outputFormat
+            return current != snapshot
+        }
+        return ProcessSettingsSnapshot(settings: settings) != snapshot
     }
 
     /// Display title for the preset selected by `presetID` given live `settings`.

@@ -2077,3 +2077,59 @@ def test_queue_saturation_terminal_disposition_eviction_and_failure_safety():
             sup._lifecycle_thread.join(timeout=2.0)
         if hasattr(sup, "_delivery_thread") and sup._delivery_thread and sup._delivery_thread.is_alive():
             sup._delivery_thread.join(timeout=2.0)
+
+
+def test_parent_watchdog_invokes_shutdown_when_pid_gone():
+    from unittest.mock import MagicMock
+    from kirtan_backend.server import start_parent_watchdog
+
+    mock_sup = MagicMock()
+    mock_sup.is_closed = False
+    on_dead_called = threading.Event()
+
+    with patch("os.kill", side_effect=ProcessLookupError):
+        t = start_parent_watchdog(
+            parent_pid=999999,
+            supervisor=mock_sup,
+            poll_interval=0.01,
+            on_parent_dead=on_dead_called.set,
+        )
+        assert t is not None
+        t.join(timeout=1.0)
+        assert not t.is_alive()
+        assert mock_sup.shutdown.called
+        assert on_dead_called.is_set()
+
+
+def test_parent_watchdog_missing_or_invalid_pid_is_noop():
+    from unittest.mock import MagicMock
+    from kirtan_backend.server import start_parent_watchdog
+
+    mock_sup = MagicMock()
+    assert start_parent_watchdog(None, mock_sup) is None
+    assert start_parent_watchdog(-1, mock_sup) is None
+    assert start_parent_watchdog(0, mock_sup) is None
+    assert not mock_sup.shutdown.called
+
+
+def test_parent_watchdog_handles_oserror_esrch():
+    import errno
+    from unittest.mock import MagicMock
+    from kirtan_backend.server import start_parent_watchdog
+
+    mock_sup = MagicMock()
+    mock_sup.is_closed = False
+    on_dead_called = threading.Event()
+
+    with patch("os.kill", side_effect=OSError(errno.ESRCH, "No such process")):
+        t = start_parent_watchdog(
+            parent_pid=12345,
+            supervisor=mock_sup,
+            poll_interval=0.01,
+            on_parent_dead=on_dead_called.set,
+        )
+        assert t is not None
+        t.join(timeout=1.0)
+        assert not t.is_alive()
+        assert mock_sup.shutdown.called
+        assert on_dead_called.is_set()

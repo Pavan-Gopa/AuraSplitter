@@ -69,6 +69,7 @@ final class BackendClient: ObservableObject {
     private(set) var workerState: String?
     private var connectionGeneration = 0
     private var activeRequestID: String?
+    var cancelledRequestIDs = Set<String>()
 
     var isBusy: Bool {
         isProcessing || isCancelling || isPerformingBackendLifecycle
@@ -495,6 +496,7 @@ final class BackendClient: ObservableObject {
             "outputDir": outputDirectory.path,
             "preset": settings.presetID,
             "outputFormat": settings.outputFormat,
+            "flacCompressionLevel": settings.flacCompressionLevel,
             "speedMode": settings.speedMode,
             "mdxcSegmentSize": settings.mdxcSegmentSize,
             "mdxcOverlap": settings.mdxcOverlap,
@@ -571,10 +573,30 @@ final class BackendClient: ObservableObject {
             cancelParams["targetRequestID"] = targetID
         }
 
+        var cancelAcked = false
         do {
-            _ = try await sendRequest(method: "cancel", params: cancelParams)
+            let resp = try await sendRequest(method: "cancel", params: cancelParams)
+            if let status = resp["status"] as? String, status == "cancelling" {
+                cancelAcked = true
+            }
         } catch {
             appendLog("Backend cancel request failed: \(error.localizedDescription)\n")
+        }
+
+        if cancelAcked {
+            if let targetID {
+                cancelledRequestIDs.insert(targetID)
+                if let continuation = pendingRequests.removeValue(forKey: targetID) {
+                    continuation.resume(throwing: BackendClientError.cancelled)
+                }
+            } else {
+                cancelPendingRequests(throwing: BackendClientError.cancelled)
+            }
+            isProcessing = false
+            currentStage = "Cancelled"
+            statusLine = "Cancelled by user"
+            isCancelling = false
+            return
         }
 
         // Bounded wait up to 40 seconds for confirmation/terminal
@@ -592,10 +614,9 @@ final class BackendClient: ObservableObject {
             connection?.cancel()
             connection = nil
         } else {
-            currentStage = "Ready"
+            currentStage = "Cancelled"
             statusLine = "Cancelled by user"
         }
-
         isCancelling = false
     }
 
@@ -740,6 +761,8 @@ final class BackendClient: ObservableObject {
             paths.tcpHost ?? "127.0.0.1",
             "--tcp-port",
             "\(port)",
+            "--parent-pid",
+            "\(ProcessInfo.processInfo.processIdentifier)",
         ]
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
@@ -843,8 +866,26 @@ final class BackendClient: ObservableObject {
         }
     }
 
-    private func parseMessage(_ line: String, generation: Int) {
-        guard connectionGeneration == generation else { return }
+    static func shouldSuppressErrorMessage(
+        code: String?,
+        requestID: String?,
+        cancelledRequestIDs: Set<String>
+    ) -> Bool {
+        if code == "cancelled" {
+            return true
+        }
+        if let code, code != "cancelled" {
+            return false
+        }
+        if let requestID, cancelledRequestIDs.contains(requestID) {
+            return true
+        }
+        return false
+    }
+
+    func parseMessage(_ line: String, generation: Int? = nil) {
+        let expectedGeneration = generation ?? connectionGeneration
+        guard connectionGeneration == expectedGeneration else { return }
         guard
             let data = line.data(using: .utf8),
             let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -878,6 +919,9 @@ final class BackendClient: ObservableObject {
                 return
             }
             lastProgressUpdate = now
+            if isCancelling || (requestID != nil && cancelledRequestIDs.contains(requestID!)) {
+                return
+            }
             currentStage = (message["message"] as? String) ?? (message["stage"] as? String) ?? "Working"
             progress = message["progress"] as? Double ?? progress
             statusLine = currentStage
@@ -894,6 +938,9 @@ final class BackendClient: ObservableObject {
             refreshBackendLogFromFile()
 
         case "response":
+            if let requestID {
+                cancelledRequestIDs.remove(requestID)
+            }
             guard let requestID, let continuation = pendingRequests.removeValue(forKey: requestID) else { return }
             refreshBackendLogFromFile()
             continuation.resume(returning: message["result"] as? [String: Any] ?? [:])
@@ -909,6 +956,14 @@ final class BackendClient: ObservableObject {
             }
             appendLog("Backend error: \(backendError)\n")
             refreshBackendLogFromFile()
+            let shouldSuppress = Self.shouldSuppressErrorMessage(
+                code: code,
+                requestID: requestID,
+                cancelledRequestIDs: cancelledRequestIDs
+            )
+            if let requestID {
+                cancelledRequestIDs.remove(requestID)
+            }
             if let requestID, let continuation = pendingRequests.removeValue(forKey: requestID) {
                 if code == "cancelled" {
                     continuation.resume(throwing: BackendClientError.cancelled)
@@ -917,7 +972,7 @@ final class BackendClient: ObservableObject {
                 } else {
                     continuation.resume(throwing: BackendClientError.backend(backendError))
                 }
-            } else {
+            } else if !shouldSuppress {
                 errorMessage = backendError
             }
 

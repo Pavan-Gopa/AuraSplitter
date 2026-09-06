@@ -20,6 +20,7 @@ class SeparationJob:
     model_filename: str
     preset: str
     output_format: str = "WAV"
+    flac_compression_level: int = 5
     chunk_duration: float | None = None
     mdxc_segment_size: int = 256
     mdxc_overlap: int = 8
@@ -62,6 +63,13 @@ class SeparationJob:
                 params.get("mdxc_override_model_segment_size", False),
             )
         )
+        raw_flac_compression = params.get("flacCompressionLevel", params.get("flac_compression_level", 5))
+        try:
+            flac_compression_level = int(raw_flac_compression)
+            flac_compression_level = max(0, min(12, flac_compression_level))
+        except (ValueError, TypeError):
+            flac_compression_level = 5
+
 
         return cls(
             input_path=str(input_path),
@@ -70,6 +78,7 @@ class SeparationJob:
             preset=str(params.get("preset", "kirtan_pro")),
             output_format=str(params.get("outputFormat", "WAV")).upper(),
             chunk_duration=chunk_duration,
+            flac_compression_level=flac_compression_level,
             mdxc_segment_size=mdxc_segment_size,
             mdxc_overlap=mdxc_overlap,
             mdxc_batch_size=mdxc_batch_size,

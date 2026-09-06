@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import logging
 import os
@@ -12,8 +13,8 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-
 from .ffmpeg_tools import ensure_ffmpeg_on_path
 from .protocol import BackendRequest, error_response, handle_request, response
 from .supervisor import Supervisor
@@ -70,6 +71,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Internal: run as isolated inference child connected to supervisor via IPC socket FD.",
     )
+    parser.add_argument(
+        "--parent-pid",
+        type=int,
+        default=None,
+        help="AuraSplitter app PID to watch; backend exits when parent disappears.",
+    )
     return parser
 
 
@@ -111,6 +118,56 @@ def ready_payload(args, log_path: Path) -> dict:
         payload["tcpPort"] = args.tcp_port
     return payload
 
+
+def _stop_server(server: ThreadedTCPServer | None):
+    if server is not None:
+        try:
+            server.shutdown()
+        except Exception:
+            pass
+
+
+def start_parent_watchdog(
+    parent_pid: int | None,
+    supervisor: Supervisor,
+    poll_interval: float = 1.0,
+    on_parent_dead: Callable[[], None] | None = None,
+) -> threading.Thread | None:
+    if parent_pid is None or parent_pid <= 0:
+        return None
+
+    def _watchdog_loop():
+        while True:
+            time.sleep(poll_interval)
+            if getattr(supervisor, "is_closed", False):
+                break
+            try:
+                os.kill(parent_pid, 0)
+            except ProcessLookupError:
+                is_dead = True
+            except OSError as exc:
+                is_dead = exc.errno == errno.ESRCH
+            else:
+                is_dead = False
+
+            if is_dead:
+                logging.getLogger("kirtan_backend").info(
+                    "Parent PID %d gone; shutting down supervisor", parent_pid
+                )
+                try:
+                    supervisor.shutdown()
+                except Exception:
+                    pass
+                if on_parent_dead is not None:
+                    try:
+                        on_parent_dead()
+                    except Exception:
+                        pass
+                break
+
+    thread = threading.Thread(target=_watchdog_loop, name="parent-pid-watchdog", daemon=True)
+    thread.start()
+    return thread
 
 def run_worker(ipc_fd: int, args, log_path: Path, logger: logging.Logger) -> int:
     """Isolated inference worker child. Executes MLX and native audio operations."""
@@ -345,6 +402,11 @@ def run_tcp(args, supervisor: Supervisor, log_path: Path, logger: logging.Logger
         server.host = host
         server.port = args.tcp_port
         logger.info("TCP supervisor listening host=%s port=%s", host, args.tcp_port)
+        start_parent_watchdog(
+            getattr(args, "parent_pid", None),
+            supervisor,
+            on_parent_dead=lambda: _stop_server(server),
+        )
         server.serve_forever()
     finally:
         elapsed = time.monotonic() - start_time
@@ -365,6 +427,7 @@ def run_stdio(args, supervisor: Supervisor, log_path: Path, logger: logging.Logg
     start_time = time.monotonic()
     total_budget = 40.0
     outbox: queue.Queue[dict] = queue.Queue(maxsize=128)
+    start_parent_watchdog(getattr(args, "parent_pid", None), supervisor)
     stdio_closed = threading.Event()
 
     def stdio_writer():
