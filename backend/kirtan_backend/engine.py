@@ -107,6 +107,8 @@ class BackendOperationCancelled(RuntimeError):
 
 class MlxSeparatorEngine:
     def __init__(self, model_dir: str, logger: logging.Logger | None = None):
+        from . import apply_compat
+        apply_compat()
         self.model_dir = str(Path(model_dir).expanduser())
         self.logger = logger or logging.getLogger("kirtan_backend.engine")
         self._cancel_event = threading.Event()
@@ -220,9 +222,7 @@ class MlxSeparatorEngine:
         return {
             "cancelled": True,
             "reason": reason,
-            "backendRestartRequired": True,
         }
-
     def separate(self, job: SeparationJob, progress: ProgressCallback) -> dict:
         """Run a separation job, following the preset's post-pass chain if any."""
         chain = resolve_post_pass_chain(job.preset)
@@ -378,6 +378,8 @@ class MlxSeparatorEngine:
         self._raise_if_cancelled()
         with self._stereo_input_path(input_path, progress, channels=source_format.channels) as separator_input_path:
             self._raise_if_cancelled()
+            self._apply_inline_writer_policy(separator, job.write_workers)
+            self._force_separator_batch_size(separator, resolved_batch_size)
             output_files = self._with_heartbeat(
                 start=0.35,
                 end=0.97,
@@ -514,7 +516,7 @@ class MlxSeparatorEngine:
         return {
             "speed_mode": job.speed_mode,
             "cache_clear_policy": job.cache_clear_policy,
-            "write_workers": job.write_workers,
+            "write_workers": max(1, int(job.write_workers)),
             **base,
         }
 
@@ -531,6 +533,7 @@ class MlxSeparatorEngine:
                 str(job.mdxc_overlap),
                 str(job.speed_mode or ""),
                 str(job.cache_clear_policy or ""),
+                str(job.write_workers),
                 str(job.output_format or ""),
                 str(job.chunk_duration),
                 str(job.save_converted_safetensors),
@@ -570,9 +573,10 @@ class MlxSeparatorEngine:
         if cached is not None:
             self._separator_cache.move_to_end(fingerprint)
             self.logger.info("Reusing cached Separator for %s (warm cache hit)", job.model_filename)
+            self._apply_inline_writer_policy(cached[0], job.write_workers)
+            self._force_separator_batch_size(cached[0], self._resolve_mdxc_batch_size(job))
             progress("loading", "Reusing loaded model (warm cache)", 0.30, self.runtime_stats())
             return cached[0], True
-
         if self._separator_cache:
             self.logger.info(
                 "Separator cache miss for %s (loaded slots: %s)",
@@ -609,8 +613,11 @@ class MlxSeparatorEngine:
         )
         if hasattr(separator, "_set_strict_separation_errors"):
             separator._set_strict_separation_errors(True)
+        self._apply_inline_writer_policy(separator, job.write_workers)
+        self._force_separator_batch_size(separator, resolved_batch_size)
 
         progress("loading", self._model_load_message(job.model_filename), 0.05, self.runtime_stats())
+        self._apply_inline_writer_policy(separator, job.write_workers)
         self._with_heartbeat(
             start=0.06,
             end=0.28,
@@ -619,9 +626,10 @@ class MlxSeparatorEngine:
             progress=progress,
             work=lambda: self._load_model(separator, job.model_filename),
         )
+        self._apply_inline_writer_policy(separator, job.write_workers)
+        self._force_separator_batch_size(separator, resolved_batch_size)
         self._raise_if_cancelled()
         progress("model_ready", "Model ready", 0.30, self.runtime_stats())
-
         self._separator_cache[fingerprint] = (separator, job.model_filename)
         while len(self._separator_cache) > SEPARATOR_CACHE_CAPACITY:
             _, evicted_model = self._separator_cache.popitem(last=False)
@@ -631,6 +639,31 @@ class MlxSeparatorEngine:
                 SEPARATOR_CACHE_CAPACITY,
             )
         return separator, False
+
+    def _apply_inline_writer_policy(self, separator, write_workers: int = 0) -> None:
+        """Ensure inline writer policy (0 workers) survives latency_safe_v3 speed mode."""
+        write_workers = max(0, int(write_workers))
+        try:
+            if hasattr(separator, "performance_params") and isinstance(separator.performance_params, dict):
+                separator.performance_params["write_workers"] = write_workers
+            if hasattr(separator, "write_workers"):
+                separator.write_workers = write_workers
+            model = getattr(separator, "model_instance", None)
+            if model is not None:
+                if hasattr(model, "performance_params") and isinstance(model.performance_params, dict):
+                    model.performance_params["write_workers"] = write_workers
+                if hasattr(model, "write_workers"):
+                    model.write_workers = write_workers
+                writer = getattr(model, "_writer", None)
+                if writer is not None:
+                    try:
+                        writer.close()
+                    except Exception:
+                        pass
+                    finally:
+                        model._writer = None
+        except Exception as exc:
+            self.logger.warning("Could not apply inline writer policy: %s", exc)
 
     def _force_separator_batch_size(self, separator, batch_size: int) -> None:
         """Ensure UI batch survives latency_safe_* overrides inside mlx-audio-separator."""
@@ -1311,28 +1344,8 @@ class MlxSeparatorEngine:
         except Exception as exc:
             self.logger.warning("Failed to record render benchmark: %s", exc)
 
-    def _audio_duration_seconds(self, input_path: Path) -> float | None:
-        try:
-            completed = subprocess.run(
-                [
-                    ffprobe_bin(),
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "format=duration",
-                    "-of",
-                    "default=noprint_wrappers=1:nokey=1",
-                    str(input_path),
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            duration = float(completed.stdout.strip())
-        except (subprocess.CalledProcessError, ValueError, OSError):
-            return None
-        return duration if duration > 0 else None
-
+    def _audio_duration_seconds(self, input_path: Path | str) -> float | None:
+        return probe_audio_duration(input_path)
     def _gpu_core_count(self) -> int | None:
         try:
             value = self.runtime_stats().get("gpu", {}).get("gpuCoreCount")
@@ -1340,3 +1353,27 @@ class MlxSeparatorEngine:
         except (TypeError, ValueError):
             return None
         return core_count if core_count > 0 else None
+
+
+def probe_audio_duration(input_path: Path | str, timeout: float = 30.0) -> float | None:
+    try:
+        completed = subprocess.run(
+            [
+                ffprobe_bin(),
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(input_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=timeout,
+        )
+        duration = float(completed.stdout.strip())
+    except (subprocess.CalledProcessError, ValueError, OSError, subprocess.TimeoutExpired):
+        return None
+    return duration if (math.isfinite(duration) and duration > 0) else None

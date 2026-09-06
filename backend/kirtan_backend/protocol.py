@@ -35,9 +35,21 @@ def response(request_id: str, result: dict) -> dict:
     return {"type": "response", "id": request_id, "result": result}
 
 
-def error_response(request_id: str, message: str) -> dict:
-    return {"type": "error", "id": request_id, "error": message}
-
+def error_response(
+    request_id: str,
+    message: str,
+    code: str | None = None,
+    worker_generation: int | None = None,
+    cleanup_confirmed: bool | None = None,
+) -> dict:
+    payload = {"type": "error", "id": request_id, "error": message}
+    if code is not None:
+        payload["code"] = code
+    if worker_generation is not None:
+        payload["workerGeneration"] = worker_generation
+    if cleanup_confirmed is not None:
+        payload["cleanupConfirmed"] = cleanup_confirmed
+    return payload
 
 def progress_event(request_id: str, stage: str, message: str, progress: float, runtime: dict | None = None) -> dict:
     clamped = min(1.0, max(0.0, float(progress)))
@@ -172,8 +184,12 @@ def handle_request(request: BackendRequest, engine, emit_event=None) -> tuple[di
 
         if request.method == "cancel":
             reason = str(request.params.get("reason") or "User cancelled current operation")
-            return response(request.id, engine.cancel_current(reason)), events
+            if hasattr(engine, "cancel_current"):
+                return response(request.id, engine.cancel_current(reason)), events
+            return response(request.id, {"cancelled": True, "reason": reason}), events
 
+        if request.method == "recover_worker":
+            return response(request.id, {"status": "ok", "workerState": "idle"}), events
         return error_response(request.id, f"Unknown method: {request.method}"), events
 
     except Exception as exc:

@@ -50,28 +50,32 @@ PYTHON_REAL="$(realpath "$ROOT_DIR/.venv/bin/python")"
 PYTHON_ROOT="$(cd "$(dirname "$PYTHON_REAL")/.." && pwd)"
 SITE_PACKAGES="$ROOT_DIR/.venv/lib/python3.11/site-packages"
 
-# Kill legacy KirtanSplitter processes too
-pkill -x "$APP_NAME" >/dev/null 2>&1 || true
-pkill -x "KirtanSplitter" >/dev/null 2>&1 || true
-launchctl remove "$BACKEND_LABEL" >/dev/null 2>&1 || true
-launchctl remove "com.pavan.kirtansplitter.backend" >/dev/null 2>&1 || true
-pkill -f "backend/server.py" >/dev/null 2>&1 || true
-pkill -f "run_backend.sh" >/dev/null 2>&1 || true
-
+if [[ "$MODE" != "stage" ]]; then
+  # Kill legacy KirtanSplitter processes too
+  pkill -x "$APP_NAME" >/dev/null 2>&1 || true
+  pkill -x "KirtanSplitter" >/dev/null 2>&1 || true
+  launchctl remove "$BACKEND_LABEL" >/dev/null 2>&1 || true
+  launchctl remove "com.pavan.kirtansplitter.backend" >/dev/null 2>&1 || true
+  pkill -f "backend/server.py" >/dev/null 2>&1 || true
+  pkill -f "run_backend.sh" >/dev/null 2>&1 || true
+fi
 swift build -c "$BUILD_CONFIG"
 BUILD_BINARY="$(swift build --show-bin-path -c "$BUILD_CONFIG")/$APP_NAME"
 
 rm -rf "$APP_BUNDLE"
-rm -rf "$RUNTIME_BACKEND"
-mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$(dirname "$LOG_FILE")" "$RUNTIME_MODEL_DIR"
-# Migrate brand folders (ignore-existing keeps AuraSplitter as source of truth once present).
-if [[ -d "$LEGACY_APP_SUPPORT" && "$LEGACY_APP_SUPPORT" != "$APP_SUPPORT" ]]; then
-  mkdir -p "$APP_SUPPORT"
-  rsync -a --ignore-existing "$LEGACY_APP_SUPPORT/" "$APP_SUPPORT/"
-fi
-if [[ -d "$LEGACY_SOUND_MODEL_DIR" && "$LEGACY_SOUND_MODEL_DIR" != "$RUNTIME_MODEL_DIR" ]]; then
-  mkdir -p "$RUNTIME_MODEL_DIR"
-  rsync -a --ignore-existing "$LEGACY_SOUND_MODEL_DIR/" "$RUNTIME_MODEL_DIR/"
+mkdir -p "$APP_MACOS" "$APP_RESOURCES"
+if [[ "$MODE" != "stage" ]]; then
+  rm -rf "$RUNTIME_BACKEND"
+  mkdir -p "$(dirname "$LOG_FILE")" "$RUNTIME_MODEL_DIR"
+  # Migrate brand folders (ignore-existing keeps AuraSplitter as source of truth once present).
+  if [[ -d "$LEGACY_APP_SUPPORT" && "$LEGACY_APP_SUPPORT" != "$APP_SUPPORT" ]]; then
+    mkdir -p "$APP_SUPPORT"
+    rsync -a --ignore-existing "$LEGACY_APP_SUPPORT/" "$APP_SUPPORT/"
+  fi
+  if [[ -d "$LEGACY_SOUND_MODEL_DIR" && "$LEGACY_SOUND_MODEL_DIR" != "$RUNTIME_MODEL_DIR" ]]; then
+    mkdir -p "$RUNTIME_MODEL_DIR"
+    rsync -a --ignore-existing "$LEGACY_SOUND_MODEL_DIR/" "$RUNTIME_MODEL_DIR/"
+  fi
 fi
 cp "$BUILD_BINARY" "$APP_BINARY"
 chmod +x "$APP_BINARY"
@@ -86,11 +90,13 @@ fi
 if [[ -f "$ROOT_DIR/LOGO/AuraSplitter_White.svg" ]]; then
   cp "$ROOT_DIR/LOGO/AuraSplitter_White.svg" "$APP_RESOURCES/AuraSplitter_White.svg"
 fi
-rm -rf "$RUNTIME_BACKEND"
-mkdir -p "$RUNTIME_BACKEND"
-rsync -a --delete "$ROOT_DIR/backend/" "$RUNTIME_BACKEND/"
-cp "$ROOT_DIR/script/run_backend.sh" "$RUNTIME_LAUNCHER"
-chmod +x "$RUNTIME_LAUNCHER"
+if [[ "$MODE" != "stage" ]]; then
+  rm -rf "$RUNTIME_BACKEND"
+  mkdir -p "$RUNTIME_BACKEND"
+  rsync -a --delete "$ROOT_DIR/backend/" "$RUNTIME_BACKEND/"
+  cp "$ROOT_DIR/script/run_backend.sh" "$RUNTIME_LAUNCHER"
+  chmod +x "$RUNTIME_LAUNCHER"
+fi
 # Ship backend sources inside the bundle so release installs can self-bootstrap.
 mkdir -p "$APP_RESOURCES/backend"
 rsync -a --delete "$ROOT_DIR/backend/" "$APP_RESOURCES/backend/"
@@ -112,11 +118,13 @@ rsync -a --delete "$SITE_PACKAGES/" "$APP_RESOURCES/python/lib/python3.11/site-p
 # FFmpeg is bundled with its Homebrew-linked libraries rewritten to relative
 # loader paths, so audio import/export never depends on Homebrew on the user's Mac.
 "$ROOT_DIR/script/bundle_macos_tools.sh" "$FFMPEG_BUNDLE_DIR"
-if [[ -d "$ROOT_DIR/models" ]]; then
-  rsync -a --ignore-existing "$ROOT_DIR/models/" "$RUNTIME_MODEL_DIR/"
-fi
-if [[ -d "$LEGACY_MODEL_DIR" && "$LEGACY_MODEL_DIR" != "$RUNTIME_MODEL_DIR" ]]; then
-  rsync -a --ignore-existing "$LEGACY_MODEL_DIR/" "$RUNTIME_MODEL_DIR/"
+if [[ "$MODE" != "stage" ]]; then
+  if [[ -d "$ROOT_DIR/models" ]]; then
+    rsync -a --ignore-existing "$ROOT_DIR/models/" "$RUNTIME_MODEL_DIR/"
+  fi
+  if [[ -d "$LEGACY_MODEL_DIR" && "$LEGACY_MODEL_DIR" != "$RUNTIME_MODEL_DIR" ]]; then
+    rsync -a --ignore-existing "$LEGACY_MODEL_DIR/" "$RUNTIME_MODEL_DIR/"
+  fi
 fi
 
 cat >"$INFO_PLIST" <<PLIST

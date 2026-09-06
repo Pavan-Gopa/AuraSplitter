@@ -1,14 +1,13 @@
 import Foundation
 
-/// Runs Automation: cut regions → separate selected models/stems → Ready MIX (+ optional Step 2).
+/// Executes a configured automation job:
+///   1. (Optional) Audio cutter pre-processes source tracks (cut-in / cut-out exclusion zones).
+///   2. Step 1: separate each track with its selected models. Stems with no Step 2 further
+///      split are exported directly to Ready MIX with a final checkmark.
+///   3. Step 2: for stems configured for further splitting, runs second-stage models
+///      and exports final outputs to Ready MIX.
 ///
-/// Pipeline rules:
-/// - Original source files are never deleted.
-/// - With Step 2 (default): Step 1 stems land in `_AutomationStep1/` (deleted after success).
-///   - Step-2 rows **with** stem picks are re-separated → Ready MIX finals (root).
-///   - Step-2 rows **without** further picks are **copied** to Ready MIX as-is.
-/// - With Step 2 + **Save Step 1**: `Ready MIX/Step 1/` keeps all Step 1 stems permanently;
-///   Step 2 finals go to `Ready MIX/Step 2/`. The temp `_AutomationStep1` folder is not used.
+/// Progress updates are streamed back into `AutomationWizardStore.runProgress`.
 @MainActor
 final class AutomationProcessRunner {
     private let backend: BackendClient
@@ -34,28 +33,32 @@ final class AutomationProcessRunner {
         let fm = FileManager.default
         try fm.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
+        let runID = UUID().uuidString
+        let runStagingRoot = outputDir.appendingPathComponent("_staging_\(runID)", isDirectory: true)
+        try fm.createDirectory(at: runStagingRoot, withIntermediateDirectories: true)
+
+        var tempsToDelete: [URL] = [runStagingRoot]
+        defer {
+            for url in tempsToDelete {
+                try? fm.removeItem(at: url)
+            }
+        }
+
         let hasStep2 = store.job.hasStep2
         let saveStep1 = hasStep2 && store.job.saveStep1Outputs
+
         // Where Step 1 stems live (input to Step 2).
         let intermediateDir: URL = saveStep1
             ? AutomationJob.step1ArchiveFolder(for: outputDir)
-            : AutomationJob.intermediateFolder(for: outputDir)
+            : runStagingRoot.appendingPathComponent("intermediates", isDirectory: true)
+
         // Where Step 2 / passthrough finals land.
         let finalsDir: URL = saveStep1
             ? AutomationJob.step2ArchiveFolder(for: outputDir)
             : outputDir
-        if hasStep2 {
-            if saveStep1 {
-                // Fresh archive folders for this run (keep Ready MIX root clean).
-                try? fm.removeItem(at: intermediateDir)
-                try? fm.removeItem(at: finalsDir)
-                try fm.createDirectory(at: intermediateDir, withIntermediateDirectories: true)
-                try fm.createDirectory(at: finalsDir, withIntermediateDirectories: true)
-            } else {
-                try? fm.removeItem(at: intermediateDir)
-                try fm.createDirectory(at: intermediateDir, withIntermediateDirectories: true)
-            }
-        }
+
+        try fm.createDirectory(at: intermediateDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: finalsDir, withIntermediateDirectories: true)
 
         // Re-load process preset from store so Matrix choice (e.g. Max_off) is exact,
         // not a stale snapshot if the user changed presets mid-wizard.
@@ -85,7 +88,7 @@ final class AutomationProcessRunner {
         }
         total = max(total, 1)
 
-        let plannedItems = planOutputItems(
+        let plannedItems = Self.planOutputItems(
             hasStep2: hasStep2,
             saveStep1: saveStep1,
             step1Tracks: step1Tracks,
@@ -99,6 +102,7 @@ final class AutomationProcessRunner {
         store.runProgress = AutomationRunProgress(
             phase: .running,
             completedUnits: 0,
+            attemptedUnits: 0,
             totalUnits: total,
             currentMessage: settingsHint,
             headline: "Running automation…",
@@ -110,23 +114,14 @@ final class AutomationProcessRunner {
         )
         store.stepError = nil
 
-        var tempsToDelete: [URL] = []
-        defer {
-            for url in tempsToDelete {
-                try? fm.removeItem(at: url)
-            }
-        }
-
         /// key: parentTrackID|modelID|stem → intermediate file URL (only stems needed for Step 2 further)
         var intermediateFiles: [String: URL] = [:]
         var step1StemOutputs: [Step1StemOutput] = []
         /// Keys already exported to Ready MIX during Step 1 (passthrough).
         var exportedPassthroughKeys = Set<String>()
+        var failedTrackIDs = Set<UUID>()
 
         // ─── STEP 1 ───────────────────────────────────────────────
-        // For each stem:
-        //   • needed again in Step 2 → keep only in intermediate folder
-        //   • not in Step 2 further (Drum etc.) → write Ready MIX NOW + green check immediately
         for track in step1Tracks {
             try Task.checkCancellation()
 
@@ -140,16 +135,25 @@ final class AutomationProcessRunner {
                     durationSeconds: track.durationSeconds
                 )
             } catch {
+                failedTrackIDs.insert(track.id)
                 store.runProgress.errors.append("\(track.displayName): \(error.localizedDescription)")
-                bump(store)
+                for pair in track.selectedStemPairs {
+                    let key = hasStep2
+                        ? (saveStep1 ? Self.step1ArchiveKey(parentID: track.id, modelID: pair.modelID, stem: pair.stem)
+                                     : Self.passthroughKey(trackID: track.id, modelID: pair.modelID, stem: pair.stem))
+                        : Self.step1Key(trackID: track.id, modelID: pair.modelID, stem: pair.stem)
+                    markItemFailed(store, key: key)
+                    markStep2ItemsFailed(store: store, parentTrackID: track.id, modelID: pair.modelID, stem: pair.stem)
+                }
+                bump(store, success: false)
                 continue
             }
             if prepared.isTemporary { tempsToDelete.append(prepared.url) }
-            bump(store)
+            bump(store, success: true)
 
             let selectedPairs = track.selectedStemPairs
-            let stemCountForNaming = Set(selectedPairs.map(\.stem)).count
-            let byModel = Dictionary(grouping: selectedPairs, by: \.modelID)
+            let stemCountForNaming = Set(selectedPairs.map { $0.stem }).count
+            let byModel = Dictionary(grouping: selectedPairs, by: { $0.modelID })
 
             for (modelID, pairs) in byModel.sorted(by: { $0.key < $1.key }) {
                 try Task.checkCancellation()
@@ -160,36 +164,35 @@ final class AutomationProcessRunner {
                 // Keep modelOverride clear so the chosen matrix model is the one that runs.
                 settings.modelOverride = nil
 
-                // Work next to Ready MIX (same volume → hardlink = bit-identical, no re-encode).
-                // Avoid /tmp copies that can force extra I/O and quality loss paths.
-                let workDir = outputDir
-                    .appendingPathComponent("_work", isDirectory: true)
+                let workDir = runStagingRoot
+                    .appendingPathComponent("step1", isDirectory: true)
                     .appendingPathComponent(track.id.uuidString, isDirectory: true)
                     .appendingPathComponent(modelID, isDirectory: true)
-                try? fm.removeItem(at: workDir)
                 try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
-                tempsToDelete.append(workDir)
 
-                // Mark expected Ready MIX names running so the checklist animates + clocks start.
                 for pair in pairs {
-                    let matchKey: String
                     if hasStep2 {
                         let fr = step2Further.first {
                             $0.parentTrackID == track.id
-                                && normalizeStem($0.fromStem) == normalizeStem(pair.stem)
+                                && $0.fromModelID == pair.modelID
+                                && Self.normalizeStem($0.fromStem) == Self.normalizeStem(pair.stem)
                         }
-                        matchKey = fr?.shortOutputName ?? track.shortOutputName
+                        if fr != nil {
+                            if saveStep1 {
+                                let archKey = Self.step1ArchiveKey(parentID: track.id, modelID: pair.modelID, stem: pair.stem)
+                                markItemRunning(store, key: archKey)
+                            }
+                        } else {
+                            let passKey = Self.passthroughKey(trackID: track.id, modelID: pair.modelID, stem: pair.stem)
+                            markItemRunning(store, key: passKey)
+                        }
                     } else {
-                        matchKey = AutomationNaming.finalFileName(
-                            shortOutputName: track.shortOutputName,
-                            stem: pair.stem,
-                            stemCount: stemCountForNaming
-                        ).replacingOccurrences(of: ".wav", with: "")
+                        let key = Self.step1Key(trackID: track.id, modelID: pair.modelID, stem: pair.stem)
+                        markItemRunning(store, key: key)
                     }
-                    markItemRunning(store, titleContains: matchKey)
                 }
-                let unitStartedAt = Date()
 
+                let unitStartedAt = Date()
                 do {
                     let summary = try await backend.separate(
                         inputURL: prepared.url,
@@ -199,9 +202,7 @@ final class AutomationProcessRunner {
                     )
 
                     if summary.files.isEmpty {
-                        store.runProgress.errors.append(
-                            "\(track.displayName) / \(modelTitle): separation returned 0 files"
-                        )
+                        throw AutomationRunnerError.validation("\(track.displayName) / \(modelTitle): separation returned 0 files")
                     }
 
                     // Two-pass stem→file assignment: name match first, positional fallback second.
@@ -229,8 +230,13 @@ final class AutomationProcessRunner {
                         guard let stemFile = entry.file else {
                             let available = summary.files.map(\.stem).joined(separator: ", ")
                             store.runProgress.errors.append(
-                                "\(track.displayName): stem \u{201c}\(pair.stem)\u{201d} not in [\(available)] from \(modelTitle)"
+                                "\(track.displayName): stem “\(pair.stem)” not in [\(available)] from \(modelTitle)"
                             )
+                            let failKey = hasStep2
+                                ? (saveStep1 ? Self.step1ArchiveKey(parentID: track.id, modelID: pair.modelID, stem: pair.stem)
+                                             : Self.passthroughKey(trackID: track.id, modelID: pair.modelID, stem: pair.stem))
+                                : Self.step1Key(trackID: track.id, modelID: pair.modelID, stem: pair.stem)
+                            markItemFailed(store, key: failKey)
                             continue
                         }
                         let src = URL(fileURLWithPath: stemFile.path)
@@ -238,7 +244,6 @@ final class AutomationProcessRunner {
                             shortOutputName: track.shortOutputName,
                             stem: pair.stem
                         )
-
                         if !hasStep2 {
                             let fileName = AutomationNaming.finalFileName(
                                 shortOutputName: track.shortOutputName,
@@ -246,8 +251,9 @@ final class AutomationProcessRunner {
                                 stemCount: stemCountForNaming
                             )
                             let dest = outputDir.appendingPathComponent(fileName)
-                            try linkOrCopy(from: src, to: dest)
-                            markProduced(store, path: dest.path, title: fileName, unitStartedAt: unitStartedAt)
+                            try Self.publishSafely(from: src, to: dest)
+                            let key = Self.step1Key(trackID: track.id, modelID: pair.modelID, stem: pair.stem)
+                            markProduced(store, key: key, path: dest.path, title: fileName, unitStartedAt: unitStartedAt)
                             continue
                         }
 
@@ -258,20 +264,16 @@ final class AutomationProcessRunner {
                         )
                         let furtherRow = step2Further.first {
                             $0.parentTrackID == track.id
-                                && normalizeStem($0.fromStem) == normalizeStem(pair.stem)
-                                && ($0.fromModelID == pair.modelID
-                                    || step2Further.filter {
-                                        $0.parentTrackID == track.id
-                                            && normalizeStem($0.fromStem) == normalizeStem(pair.stem)
-                                    }.count == 1)
+                                && $0.fromModelID == pair.modelID
+                                && Self.normalizeStem($0.fromStem) == Self.normalizeStem(pair.stem)
                         }
                         let passRow = step2Passthrough.first {
                             $0.parentTrackID == track.id
-                                && normalizeStem($0.fromStem) == normalizeStem(pair.stem)
+                                && $0.fromModelID == pair.modelID
+                                && Self.normalizeStem($0.fromStem) == Self.normalizeStem(pair.stem)
                         }
 
                         if let fr = furtherRow {
-                            // Saved Step 1: human name MAIN_V(Vocal).wav; temp mode keeps model id.
                             let destName = saveStep1
                                 ? uniqueName(
                                     preferred: AutomationNaming.sanitize(display) + ".wav",
@@ -280,7 +282,7 @@ final class AutomationProcessRunner {
                                 )
                                 : AutomationNaming.sanitize(display) + "_\(pair.modelID).wav"
                             let dest = intermediateDir.appendingPathComponent(destName)
-                            try linkOrCopy(from: src, to: dest)
+                            try Self.publishSafely(from: src, to: dest)
                             intermediateFiles[idKey] = dest
                             step1StemOutputs.append(
                                 Step1StemOutput(
@@ -292,26 +294,22 @@ final class AutomationProcessRunner {
                                 )
                             )
                             if saveStep1 {
-                                // Also list Step 1 archives in the status checklist.
-                                markProduced(store, path: dest.path, title: "Step 1/\(destName)", unitStartedAt: unitStartedAt)
-                            } else {
-                                markStep1Done(store, titleContains: fr.shortOutputName, unitStartedAt: unitStartedAt)
+                                let archKey = Self.step1ArchiveKey(parentID: track.id, modelID: pair.modelID, stem: pair.stem)
+                                markProduced(store, key: archKey, path: dest.path, title: "Step 1/\(destName)", unitStartedAt: unitStartedAt)
                             }
+                            markStep1Done(store, parentTrackID: track.id, modelID: pair.modelID, stem: pair.stem, unitStartedAt: unitStartedAt)
                         } else {
                             let s2 = passRow
-                            let destName = s2.map { finalPassthroughName($0) }
+                            let destName = s2.map { Self.finalPassthroughName($0) }
                                 ?? (AutomationNaming.sanitize(display) + ".wav")
-                            // Passthrough: Step 1 only (no second split). Save with Step 1 folder if archiving.
                             let passthroughDir = saveStep1 ? intermediateDir : finalsDir
                             let dest = passthroughDir.appendingPathComponent(destName)
-                            try linkOrCopy(from: src, to: dest)
+                            try Self.publishSafely(from: src, to: dest)
+                            let passKey = Self.passthroughKey(trackID: track.id, modelID: pair.modelID, stem: pair.stem)
                             let listTitle = saveStep1 ? "Step 1/\(destName)" : destName
-                            markProduced(store, path: dest.path, title: listTitle, unitStartedAt: unitStartedAt)
-                            exportedPassthroughKeys.insert(idKey)
-                            exportedPassthroughKeys.insert(
-                                parentStemKey(parentID: track.id, stem: pair.stem)
-                            )
-                            store.runProgress.currentMessage = "Ready \u{00b7} \(listTitle)"
+                            markProduced(store, key: passKey, path: dest.path, title: listTitle, unitStartedAt: unitStartedAt)
+                            exportedPassthroughKeys.insert(passKey)
+                            store.runProgress.currentMessage = "Ready · \(listTitle)"
                         }
                     }
                 } catch is CancellationError {
@@ -327,19 +325,28 @@ final class AutomationProcessRunner {
                     finishSessionClock(store)
                     throw CancellationError()
                 } catch {
+                    failedTrackIDs.insert(track.id)
                     store.runProgress.errors.append(
                         "\(track.displayName) / \(displayTitle(forModelID: modelID)): \(error.localizedDescription)"
                     )
                     for pair in pairs {
-                        let planned = AutomationNaming.finalFileName(
-                            shortOutputName: track.shortOutputName,
-                            stem: pair.stem,
-                            stemCount: stemCountForNaming
-                        )
-                        markItemFailed(store, titleContains: planned.replacingOccurrences(of: ".wav", with: ""))
+                        if !hasStep2 {
+                            let key = Self.step1Key(trackID: track.id, modelID: pair.modelID, stem: pair.stem)
+                            markItemFailed(store, key: key)
+                        } else {
+                            if saveStep1 {
+                                let archKey = Self.step1ArchiveKey(parentID: track.id, modelID: pair.modelID, stem: pair.stem)
+                                markItemFailed(store, key: archKey)
+                            }
+                            let passKey = Self.passthroughKey(trackID: track.id, modelID: pair.modelID, stem: pair.stem)
+                            markItemFailed(store, key: passKey)
+                            markStep2ItemsFailed(store: store, parentTrackID: track.id, modelID: pair.modelID, stem: pair.stem)
+                        }
                     }
+                    bump(store, success: false)
+                    continue
                 }
-                bump(store)
+                bump(store, success: true)
             }
         }
 
@@ -356,9 +363,16 @@ final class AutomationProcessRunner {
 
             for s2 in step2Further {
                 try Task.checkCancellation()
+                if failedTrackIDs.contains(s2.parentTrackID) {
+                    store.runProgress.errors.append(
+                        "Step 2: skipping \(s2.displayName) because Step 1 failed"
+                    )
+                    markStep2ItemsFailed(store: store, s2ID: s2.id)
+                    continue
+                }
+
                 store.runProgress.currentMessage = "Step 2 · \(s2.displayName)"
                 store.runProgress.headline = "Step 2 · \(s2.displayName)"
-                markItemRunning(store, titleContains: s2.shortOutputName)
 
                 guard let inputURL = resolveIntermediate(
                     s2: s2,
@@ -369,7 +383,7 @@ final class AutomationProcessRunner {
                     store.runProgress.errors.append(
                         "Step 2: missing Step 1 file for \(s2.displayName) (stem \(s2.fromStem))"
                     )
-                    markItemFailed(store, titleContains: s2.shortOutputName)
+                    markStep2ItemsFailed(store: store, s2ID: s2.id)
                     continue
                 }
 
@@ -388,13 +402,16 @@ final class AutomationProcessRunner {
                     settings.presetID = modelID
                     settings.modelOverride = nil
 
-                    let workDir = outputDir
-                        .appendingPathComponent("_work", isDirectory: true)
+                    for (_, stem) in modelPairs {
+                        let key = Self.step2Key(s2ID: s2.id, modelID: modelID, stem: stem)
+                        markItemRunning(store, key: key)
+                    }
+
+                    let workDir = runStagingRoot
+                        .appendingPathComponent("step2", isDirectory: true)
                         .appendingPathComponent("s2_\(s2.id.uuidString)", isDirectory: true)
                         .appendingPathComponent(modelID, isDirectory: true)
-                    try? fm.removeItem(at: workDir)
                     try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
-                    tempsToDelete.append(workDir)
                     let unitStartedAt = Date()
 
                     do {
@@ -404,8 +421,10 @@ final class AutomationProcessRunner {
                             settings: settings,
                             processPreset: processPreset
                         )
-                        // Claim each engine file at most once — otherwise "other" can hardlink
-                        // the same path as "back-vocal" (identical Ready MIX twins).
+                        if summary.files.isEmpty {
+                            throw AutomationRunnerError.validation("\(s2.displayName) / \(modelTitle): separation returned 0 files")
+                        }
+
                         var claimedIndices = Set<Int>()
                         var assignments: [(stem: String, file: StemFile?)] = []
                         for (_, stem) in modelPairs {
@@ -436,8 +455,11 @@ final class AutomationProcessRunner {
                                 store.runProgress.errors.append(
                                     "\(s2.displayName): stem “\(stem)” not in [\(available)] from \(modelTitle)"
                                 )
+                                let key = Self.step2Key(s2ID: s2.id, modelID: modelID, stem: stem)
+                                markItemFailed(store, key: key)
                                 continue
                             }
+
                             let src = URL(fileURLWithPath: stemFile.path)
                             let fileName = AutomationNaming.finalFileName(
                                 shortOutputName: s2.shortOutputName,
@@ -445,11 +467,13 @@ final class AutomationProcessRunner {
                                 stemCount: stemCountForNaming
                             )
                             let dest = finalsDir.appendingPathComponent(fileName)
-                            try linkOrCopy(from: src, to: dest)
+                            try Self.publishSafely(from: src, to: dest)
                             let listTitle = saveStep1 ? "Step 2/\(fileName)" : fileName
-                            markProduced(store, path: dest.path, title: listTitle, unitStartedAt: unitStartedAt)
+                            let key = Self.step2Key(s2ID: s2.id, modelID: modelID, stem: stem)
+                            markProduced(store, key: key, path: dest.path, title: listTitle, unitStartedAt: unitStartedAt)
                             producedForThisRow += 1
                         }
+                        bump(store, success: true)
                     } catch is CancellationError {
                         store.runProgress.phase = .cancelled
                         store.runProgress.headline = "Cancelled"
@@ -464,50 +488,36 @@ final class AutomationProcessRunner {
                         store.runProgress.errors.append(
                             "Step 2 \(s2.displayName) / \(displayTitle(forModelID: modelID)): \(error.localizedDescription)"
                         )
+                        for (_, stem) in modelPairs {
+                            let key = Self.step2Key(s2ID: s2.id, modelID: modelID, stem: stem)
+                            markItemFailed(store, key: key)
+                        }
+                        bump(store, success: false)
                     }
-                    bump(store)
                 }
 
                 if producedForThisRow == 0 {
-                    let destName = finalPassthroughName(s2)
-                    let dest = finalsDir.appendingPathComponent(destName)
-                    do {
-                        try linkOrCopy(from: inputURL, to: dest)
-                        let listTitle = saveStep1 ? "Step 2/\(destName)" : destName
-                        markProduced(store, path: dest.path, title: listTitle)
-                        store.runProgress.errors.append(
-                            "\(s2.displayName): Step 2 produced no stems — kept Step 1 file"
-                        )
-                    } catch {
-                        markItemFailed(store, titleContains: s2.shortOutputName)
-                        store.runProgress.errors.append(
-                            "\(s2.displayName): could not keep intermediate (\(error.localizedDescription))"
-                        )
-                    }
+                    markStep2ItemsFailed(store: store, s2ID: s2.id)
+                    store.runProgress.errors.append(
+                        "\(s2.displayName): Step 2 produced 0 files"
+                    )
                 }
             }
 
             // Safety: any remaining planned passthrough still pending (Step 1 miss).
             for s2 in step2Passthrough {
-                let key = parentStemKey(parentID: s2.parentTrackID, stem: s2.fromStem)
+                let key = Self.passthroughKey(trackID: s2.parentTrackID, modelID: s2.fromModelID, stem: s2.fromStem)
                 if exportedPassthroughKeys.contains(key) { continue }
                 if store.runProgress.items.contains(where: {
-                    $0.status == .done
-                        && $0.title.localizedCaseInsensitiveContains(
-                            s2.shortOutputName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        )
+                    $0.status == .done && $0.semanticKey == key
                 }) {
                     continue
                 }
+
                 store.runProgress.errors.append(
                     "Missing Step 1 output for \(s2.displayName)"
                 )
-                markItemFailed(store, titleContains: s2.shortOutputName)
-            }
-
-            // Only wipe hidden temp intermediates — never delete "Step 1" archive.
-            if !saveStep1 {
-                try? fm.removeItem(at: intermediateDir)
+                markItemFailed(store, key: key)
             }
         }
 
@@ -519,28 +529,20 @@ final class AutomationProcessRunner {
         }
 
         let n = store.runProgress.producedFiles.count
+        let hasFailures = !store.runProgress.errors.isEmpty || store.runProgress.items.contains(where: { $0.status == .failed })
         if n == 0 {
             store.runProgress.phase = .failed
             store.runProgress.headline = "Automation failed"
             store.runProgress.currentMessage = store.runProgress.errors.first ?? "No files produced"
-            // Keep errors on the status panel only — no red footer spam.
             store.stepError = nil
         } else {
-            store.runProgress.phase = .completed
-            store.runProgress.headline = "Automation Complete"
+            store.runProgress.phase = hasFailures ? .failed : .completed
+            store.runProgress.headline = hasFailures ? "Automation partially completed with errors" : "Automation Complete"
             if saveStep1 {
                 store.runProgress.currentMessage =
                     "\(n) file(s) · Step 1 + Step 2 kept under Ready MIX"
             } else {
                 store.runProgress.currentMessage = "\(n) file(s) in Ready MIX"
-            }
-            // Mark any leftover pending items done if file exists.
-            for i in store.runProgress.items.indices {
-                if store.runProgress.items[i].status == .pending
-                    || store.runProgress.items[i].status == .running
-                    || store.runProgress.items[i].status == .step1Done {
-                    store.runProgress.items[i].status = .done
-                }
             }
             store.stepError = nil
         }
@@ -557,25 +559,43 @@ final class AutomationProcessRunner {
 
     // MARK: - Helpers
 
-    private func bump(_ store: AutomationWizardStore) {
-        store.runProgress.completedUnits = min(
-            store.runProgress.completedUnits + 1,
-            store.runProgress.totalUnits
-        )
+    private func bump(_ store: AutomationWizardStore, success: Bool = true) {
+        store.runProgress.attemptedUnits += 1
+        if success {
+            store.runProgress.completedUnits = min(
+                store.runProgress.completedUnits + 1,
+                store.runProgress.totalUnits
+            )
+        }
+    }
+
+    nonisolated static func step1Key(trackID: UUID, modelID: String, stem: String) -> String {
+        "step1|\(trackID.uuidString)|\(modelID)|\(Self.normalizeStem(stem))"
+    }
+
+    nonisolated static func step1ArchiveKey(parentID: UUID, modelID: String, stem: String) -> String {
+        "step1_archive|\(parentID.uuidString)|\(modelID)|\(Self.normalizeStem(stem))"
+    }
+
+    nonisolated static func passthroughKey(trackID: UUID, modelID: String, stem: String) -> String {
+        "step1_pass|\(trackID.uuidString)|\(modelID)|\(Self.normalizeStem(stem))"
+    }
+
+    nonisolated static func step2Key(s2ID: UUID, modelID: String, stem: String) -> String {
+        "step2|\(s2ID.uuidString)|\(modelID)|\(Self.normalizeStem(stem))"
     }
 
     private func displayTitle(forModelID id: String) -> String {
         if let title = backend.presets.first(where: { $0.id == id })?.title, !title.isEmpty {
             return title
         }
-        // Never surface raw legacy ids like "kirtan_pro" in the UI.
         let cleaned = id
             .replacingOccurrences(of: "kirtan_", with: "aura_", options: .caseInsensitive)
             .replacingOccurrences(of: "_", with: " ")
         return cleaned.capitalized
     }
 
-    private func planOutputItems(
+    nonisolated static func planOutputItems(
         hasStep2: Bool,
         saveStep1: Bool,
         step1Tracks: [AutomationTrackPlan],
@@ -583,59 +603,58 @@ final class AutomationProcessRunner {
         step2Passthrough: [AutomationStep2TrackPlan]
     ) -> [AutomationProgressItem] {
         var items: [AutomationProgressItem] = []
-        var seen = Set<String>()
 
-        func add(_ title: String) {
+        func add(key: String, stage: Int, trackID: UUID?, modelID: String?, stem: String?, title: String) {
             let t = title.hasSuffix(".wav") ? title : title + ".wav"
-            guard seen.insert(t).inserted else { return }
-            items.append(AutomationProgressItem(title: t, status: .pending))
+            items.append(
+                AutomationProgressItem(
+                    semanticKey: key,
+                    stage: stage,
+                    trackID: trackID,
+                    modelID: modelID,
+                    stem: stem,
+                    title: t,
+                    status: .pending
+                )
+            )
         }
 
         if hasStep2 {
-            // Passthrough stems are only Step 1 outputs (no second split).
             for s2 in step2Passthrough {
-                let name = finalPassthroughName(s2)
-                add(saveStep1 ? "Step 1/\(name)" : name)
+                let name = Self.finalPassthroughName(s2)
+                let title = saveStep1 ? "Step 1/\(name)" : name
+                let key = Self.passthroughKey(trackID: s2.parentTrackID, modelID: s2.fromModelID, stem: s2.fromStem)
+                add(key: key, stage: 1, trackID: s2.parentTrackID, modelID: s2.fromModelID, stem: s2.fromStem, title: title)
             }
-            // Further rows: Step 1 intermediate + Step 2 finals when archiving.
             for s2 in step2Further {
                 if saveStep1 {
-                    // Display is already `MAIN_V(Vocal)`-style.
-                    add("Step 1/\(AutomationNaming.sanitize(s2.displayName)).wav")
+                    let title = "Step 1/\(AutomationNaming.sanitize(s2.displayName)).wav"
+                    let key = Self.step1ArchiveKey(parentID: s2.parentTrackID, modelID: s2.fromModelID, stem: s2.fromStem)
+                    add(key: key, stage: 1, trackID: s2.parentTrackID, modelID: s2.fromModelID, stem: s2.fromStem, title: title)
                 }
-                let pairs = s2.stemSelections.values.flatMap { $0 }
-                let count = max(1, Set(pairs).count)
-                if count <= 1, let only = pairs.first {
-                    let name = AutomationNaming.finalFileName(
-                        shortOutputName: s2.shortOutputName,
-                        stem: only,
-                        stemCount: 1
-                    )
-                    add(saveStep1 ? "Step 2/\(name)" : name)
-                } else if count <= 1 {
-                    let name = finalPassthroughName(s2)
-                    add(saveStep1 ? "Step 2/\(name)" : name)
-                } else {
-                    for stem in pairs.sorted() {
-                        let name = AutomationNaming.finalFileName(
-                            shortOutputName: s2.shortOutputName,
-                            stem: stem,
-                            stemCount: count
-                        )
-                        add(saveStep1 ? "Step 2/\(name)" : name)
+                let allStems = s2.stemSelections.values.flatMap { $0 }
+                let distinctStemCount = max(1, Set(allStems).count)
+                for (modelID, stems) in s2.stemSelections.sorted(by: { $0.key < $1.key }) {
+                    for stem in stems.sorted() {
+                        let name = AutomationNaming.finalFileName(shortOutputName: s2.shortOutputName, stem: stem, stemCount: distinctStemCount)
+                        let title = saveStep1 ? "Step 2/\(name)" : name
+                        let key = Self.step2Key(s2ID: s2.id, modelID: modelID, stem: stem)
+                        add(key: key, stage: 2, trackID: s2.parentTrackID, modelID: modelID, stem: stem, title: title)
                     }
                 }
             }
         } else {
             for track in step1Tracks {
                 let pairs = track.selectedStemPairs
-                let count = Set(pairs.map(\.stem)).count
+                let count = Set(pairs.map { $0.stem }).count
                 for pair in pairs {
-                    add(AutomationNaming.finalFileName(
+                    let name = AutomationNaming.finalFileName(
                         shortOutputName: track.shortOutputName,
                         stem: pair.stem,
                         stemCount: count
-                    ))
+                    )
+                    let key = Self.step1Key(trackID: track.id, modelID: pair.modelID, stem: pair.stem)
+                    add(key: key, stage: 1, trackID: track.id, modelID: pair.modelID, stem: pair.stem, title: name)
                 }
             }
         }
@@ -644,26 +663,29 @@ final class AutomationProcessRunner {
 
     private func markProduced(
         _ store: AutomationWizardStore,
+        key: String,
         path: String,
         title: String,
         unitStartedAt: Date? = nil
     ) {
+        guard FileManager.default.fileExists(atPath: path) else {
+            return
+        }
         store.runProgress.producedFiles.append(path)
         let bare = title.hasSuffix(".wav") ? title : title + ".wav"
         let now = Date()
         if let idx = store.runProgress.items.firstIndex(where: {
-            $0.title.caseInsensitiveCompare(bare) == .orderedSame
-                || bare.localizedCaseInsensitiveContains(
-                    $0.title.replacingOccurrences(of: ".wav", with: "")
-                )
+            $0.semanticKey == key
         }) {
             let started = store.runProgress.items[idx].startedAt ?? unitStartedAt
             store.runProgress.items[idx].status = .done
             store.runProgress.items[idx].title = bare
             store.runProgress.items[idx].elapsedSeconds = elapsedSince(started, now: now)
+            store.runProgress.items[idx].startedAt = nil
         } else {
             store.runProgress.items.append(
                 AutomationProgressItem(
+                    semanticKey: key,
                     title: bare,
                     status: .done,
                     elapsedSeconds: elapsedSince(unitStartedAt, now: now)
@@ -672,43 +694,65 @@ final class AutomationProcessRunner {
         }
     }
 
-    private func markItemRunning(_ store: AutomationWizardStore, titleContains: String) {
-        let key = titleContains.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func markItemRunning(_ store: AutomationWizardStore, key: String) {
         guard !key.isEmpty else { return }
         if let idx = store.runProgress.items.firstIndex(where: {
-            $0.title.localizedCaseInsensitiveContains(key)
-                && ($0.status == .pending || $0.status == .step1Done)
+            $0.semanticKey == key && ($0.status == .pending || $0.status == .step1Done)
         }) {
             store.runProgress.items[idx].status = .running
             store.runProgress.items[idx].startedAt = Date()
         }
     }
 
-    private func markItemFailed(_ store: AutomationWizardStore, titleContains: String) {
-        let key = titleContains.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func markItemFailed(_ store: AutomationWizardStore, key: String) {
         guard !key.isEmpty else { return }
         let now = Date()
         if let idx = store.runProgress.items.firstIndex(where: {
-            $0.title.localizedCaseInsensitiveContains(key) && $0.status != .done
+            $0.semanticKey == key && $0.status != .done
         }) {
             let started = store.runProgress.items[idx].startedAt
             store.runProgress.items[idx].status = .failed
             store.runProgress.items[idx].elapsedSeconds = elapsedSince(started, now: now)
+            store.runProgress.items[idx].startedAt = nil
         }
     }
 
-    private func markStep1Done(_ store: AutomationWizardStore, titleContains: String, unitStartedAt: Date? = nil) {
-        let key = titleContains.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
+    private func markStep1Done(_ store: AutomationWizardStore, parentTrackID: UUID, modelID: String, stem: String, unitStartedAt: Date? = nil) {
         let now = Date()
-        for idx in store.runProgress.items.indices where
-            store.runProgress.items[idx].title.localizedCaseInsensitiveContains(key)
-            && store.runProgress.items[idx].status == .running
-        {
-            let started = store.runProgress.items[idx].startedAt ?? unitStartedAt
-            store.runProgress.items[idx].status = .step1Done
-            store.runProgress.items[idx].step1ElapsedSeconds = elapsedSince(started, now: now)
-            store.runProgress.items[idx].startedAt = nil
+        let norm = Self.normalizeStem(stem)
+        for s2 in store.job.step2Tracks where s2.parentTrackID == parentTrackID && s2.fromModelID == modelID && Self.normalizeStem(s2.fromStem) == norm {
+            for idx in store.runProgress.items.indices {
+                if store.runProgress.items[idx].semanticKey.starts(with: "step2|\(s2.id.uuidString)|") {
+                    store.runProgress.items[idx].status = .step1Done
+                    let started = store.runProgress.items[idx].startedAt ?? unitStartedAt
+                    store.runProgress.items[idx].step1ElapsedSeconds = elapsedSince(started, now: now)
+                    store.runProgress.items[idx].startedAt = nil
+                }
+            }
+        }
+    }
+
+    private func markStep2ItemsFailed(store: AutomationWizardStore, parentTrackID: UUID, modelID: String? = nil, stem: String? = nil) {
+        let norm = stem.map { Self.normalizeStem($0) }
+        for s2 in store.job.step2Tracks where s2.parentTrackID == parentTrackID {
+            if let modelID, s2.fromModelID != modelID { continue }
+            if let norm, Self.normalizeStem(s2.fromStem) != norm { continue }
+            markStep2ItemsFailed(store: store, s2ID: s2.id)
+        }
+    }
+
+    private func markStep2ItemsFailed(store: AutomationWizardStore, s2ID: UUID) {
+        let now = Date()
+        for idx in store.runProgress.items.indices {
+            let item = store.runProgress.items[idx]
+            if item.semanticKey.starts(with: "step2|\(s2ID.uuidString)|") {
+                if store.runProgress.items[idx].status != .done {
+                    let started = store.runProgress.items[idx].startedAt
+                    store.runProgress.items[idx].status = .failed
+                    store.runProgress.items[idx].elapsedSeconds = elapsedSince(started, now: now)
+                    store.runProgress.items[idx].startedAt = nil
+                }
+            }
         }
     }
 
@@ -723,17 +767,9 @@ final class AutomationProcessRunner {
         }
     }
 
-    /// Ready MIX name for a Step-1 stem kept without further split.
-    private func finalPassthroughName(_ s2: AutomationStep2TrackPlan) -> String {
-        var base = s2.shortOutputName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if base.isEmpty { base = s2.displayName }
-        base = AutomationNaming.sanitize(base)
-        if base.lowercased().hasSuffix(".wav") { return base }
-        return base + ".wav"
-    }
 
     private func intermediateKey(parentID: UUID, modelID: String, stem: String) -> String {
-        "\(parentID.uuidString)|\(modelID)|\(normalizeStem(stem))"
+        "\(parentID.uuidString)|\(modelID)|\(Self.normalizeStem(stem))"
     }
 
     /// Prefer `preferred`; if it already exists in `dir`, append `_fallbackTag` before extension.
@@ -750,11 +786,7 @@ final class AutomationProcessRunner {
         return alt
     }
 
-    private func parentStemKey(parentID: UUID, stem: String) -> String {
-        "\(parentID.uuidString)|*|\(normalizeStem(stem))"
-    }
-
-    /// Find Step-1 file for a Step-2 row (exact model, any model for that stem, or by name).
+    /// Find Step-1 file for a Step-2 row using exact parentID + modelID + stem only.
     private func resolveIntermediate(
         s2: AutomationStep2TrackPlan,
         map: [String: URL],
@@ -765,29 +797,22 @@ final class AutomationProcessRunner {
         let exact = intermediateKey(parentID: s2.parentTrackID, modelID: s2.fromModelID, stem: s2.fromStem)
         if let u = map[exact], fm.fileExists(atPath: u.path) { return u }
 
-        // Same parent + stem from any model (Add Step model id may drift after re-select).
         if let out = outputs.first(where: {
-            $0.parentID == s2.parentTrackID && normalizeStem($0.stem) == normalizeStem(s2.fromStem)
+            $0.parentID == s2.parentTrackID && $0.modelID == s2.fromModelID && Self.normalizeStem($0.stem) == Self.normalizeStem(s2.fromStem)
                 && fm.fileExists(atPath: $0.url.path)
         }) {
             return out.url
         }
-
-        // By display name fragment in intermediate folder.
-        let safe = AutomationNaming.sanitize(s2.displayName)
-        if let files = try? fm.contentsOfDirectory(
-            at: dir,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) {
-            if let match = files.first(where: {
-                $0.pathExtension.lowercased() == "wav"
-                    && $0.deletingPathExtension().lastPathComponent.contains(safe)
-            }) {
-                return match
-            }
-        }
         return nil
+    }
+
+    /// Ready MIX name for a Step-1 stem kept without further split.
+    nonisolated static func finalPassthroughName(_ s2: AutomationStep2TrackPlan) -> String {
+        var base = s2.shortOutputName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if base.isEmpty { base = s2.displayName }
+        base = AutomationNaming.sanitize(base)
+        if base.lowercased().hasSuffix(".wav") { return base }
+        return base + ".wav"
     }
 
     private func matchStemIndexed(_ wanted: String, in files: [StemFile], modelID: String = "", excluding: Set<Int>) -> (Int, StemFile)? {
@@ -801,76 +826,22 @@ final class AutomationProcessRunner {
 
     private func matchSingle(_ wanted: String, against file: StemFile, modelID: String) -> StemFile? {
         if isAnvuewKaraoke(modelID) {
-            let w = baseStemID(wanted)
+            let w = Self.baseStemID(wanted)
             if isLeadWanted(w) {
                 let candidates = ["lead", "lead_vocal", "lead_vocals", "vocals", "vocal"]
-                if candidates.contains(where: { baseStemID(file.stem) == $0 }) { return file }
+                if candidates.contains(where: { Self.baseStemID(file.stem) == $0 }) { return file }
                 return nil
             }
             if isBackWanted(w) {
                 let candidates = ["back", "back_vocal", "back_vocals", "backing", "instrumental", "instrument", "inst", "other"]
-                if candidates.contains(where: { baseStemID(file.stem) == $0 }) { return file }
+                if candidates.contains(where: { Self.baseStemID(file.stem) == $0 }) { return file }
                 return nil
             }
         }
         if file.stem.caseInsensitiveCompare(wanted) == .orderedSame { return file }
-        let w = baseStemID(wanted)
-        if baseStemID(file.stem) == w { return file }
-        if stemAliasGroup(w) == stemAliasGroup(baseStemID(file.stem)) { return file }
-        return nil
-    }
-
-    private func matchStem(_ wanted: String, in files: [StemFile], modelID: String = "") -> StemFile? {
-        guard !files.isEmpty else { return nil }
-
-        // Aura Lead / Back 2 (Anvuew): upstream YAML labels are inverted —
-        // "Vocals" file = lead, "Instrumental" file = back.
-        // Engine renames to lead/back; still accept raw labels for matching.
-        if isAnvuewKaraoke(modelID) {
-            let w = baseStemID(wanted)
-            if isLeadWanted(w) {
-                return firstStem(in: files, candidates: ["lead", "lead_vocal", "lead_vocals",
-                                                         "vocals", "vocal"])
-            }
-            if isBackWanted(w) {
-                return firstStem(in: files, candidates: ["back", "back_vocal", "back_vocals",
-                                                         "backing", "instrumental", "instrument", "inst", "other"])
-            }
-        }
-
-        if let exact = files.first(where: { $0.stem.caseInsensitiveCompare(wanted) == .orderedSame }) {
-            return exact
-        }
-
-        let w = baseStemID(wanted)
-        if let hit = files.first(where: { baseStemID($0.stem) == w }) {
-            return hit
-        }
-
-        let wantedGroup = stemAliasGroup(w)
-        if let hit = files.first(where: { stemAliasGroup(baseStemID($0.stem)) == wantedGroup }) {
-            return hit
-        }
-
-        if wantedGroup == "vocals_lead", files.count == 2 {
-            return files.first
-        }
-        if wantedGroup == "back_instrumental", files.count == 2 {
-            return files.last
-        }
-        // Residual "other" only — never treat instrumental/inst as other (that stole files).
-        if wantedGroup == "other" {
-            if let hit = files.first(where: {
-                let s = baseStemID($0.stem)
-                return s == "other" || s == "rest" || s == "remainder"
-            }) {
-                return hit
-            }
-            if files.count == 2 {
-                return files.last
-            }
-        }
-
+        let w = Self.baseStemID(wanted)
+        if Self.baseStemID(file.stem) == w { return file }
+        if stemAliasGroup(w) == stemAliasGroup(Self.baseStemID(file.stem)) { return file }
         return nil
     }
 
@@ -889,12 +860,7 @@ final class AutomationProcessRunner {
         ["back", "back_vocal", "back_vocals", "backing", "backing_vocals", "bgv"].contains(id)
     }
 
-    private func firstStem(in files: [StemFile], candidates: [String]) -> StemFile? {
-        let set = Set(candidates.map { baseStemID($0) })
-        return files.first { set.contains(baseStemID($0.stem)) }
-    }
-
-    private func baseStemID(_ s: String) -> String {
+    nonisolated static func baseStemID(_ s: String) -> String {
         var n = s.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .replacingOccurrences(of: "-", with: "_")
@@ -905,7 +871,7 @@ final class AutomationProcessRunner {
         return n
     }
 
-    private func normalizeStem(_ s: String) -> String { baseStemID(s) }
+    nonisolated static func normalizeStem(_ s: String) -> String { Self.baseStemID(s) }
 
     private func stemAliasGroup(_ id: String) -> String {
         switch id {
@@ -938,31 +904,41 @@ final class AutomationProcessRunner {
         }
     }
 
-    private func copyReplacing(from: URL, to: URL) throws {
-        try linkOrCopy(from: from, to: to)
-    }
-
-    /// Prefer hardlink (bit-identical, zero re-encode). Fall back to copy across volumes.
-    private func linkOrCopy(from: URL, to: URL) throws {
+    /// Safely publish using atomic link/copy + rename. Never overwrite an existing destination file.
+    nonisolated static func publishSafely(from: URL, to: URL) throws {
         let fm = FileManager.default
         if fm.fileExists(atPath: to.path) {
-            try fm.removeItem(at: to)
+            throw AutomationRunnerError.destinationCollision(to.path)
         }
-        try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let destDir = to.deletingLastPathComponent()
+        try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
+        let tempURL = destDir.appendingPathComponent(".\(to.lastPathComponent).tmp.\(UUID().uuidString)")
         do {
-            try fm.linkItem(at: from, to: to)
+            try fm.linkItem(at: from, to: tempURL)
         } catch {
-            try fm.copyItem(at: from, to: to)
+            try fm.copyItem(at: from, to: tempURL)
+        }
+        if fm.fileExists(atPath: to.path) {
+            try? fm.removeItem(at: tempURL)
+            throw AutomationRunnerError.destinationCollision(to.path)
+        }
+        do {
+            try fm.moveItem(at: tempURL, to: to)
+        } catch {
+            try? fm.removeItem(at: tempURL)
+            throw error
         }
     }
 }
 
 enum AutomationRunnerError: LocalizedError {
     case validation(String)
+    case destinationCollision(String)
 
     var errorDescription: String? {
         switch self {
         case .validation(let m): return m
+        case .destinationCollision(let path): return "Destination file already exists: \(path)"
         }
     }
 }

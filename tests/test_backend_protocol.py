@@ -15,8 +15,6 @@ from kirtan_backend.jobs import SeparationJob
 from kirtan_backend.protocol import BackendRequest, handle_request
 from kirtan_backend.render_estimates import record_render_benchmark
 from kirtan_backend.presets import PRESETS, resolve_model_filename
-from kirtan_backend.server import should_restart_after_cancel
-
 
 class FakeEngine:
     def __init__(self):
@@ -595,9 +593,8 @@ def test_separate_streams_progress_when_emit_callback_is_provided(tmp_path):
     assert streamed[0]["stage"] == "loading"
 
 
-def test_cancel_requests_current_backend_job_restart():
+def test_cancel_requests_current_backend_job():
     engine = FakeEngine()
-
     response, events = handle_request(
         BackendRequest(
             id="r-cancel",
@@ -611,20 +608,30 @@ def test_cancel_requests_current_backend_job_restart():
     assert response["type"] == "response"
     assert response["id"] == "r-cancel"
     assert response["result"]["cancelled"] is True
-    assert response["result"]["backendRestartRequired"] is True
     assert engine.cancel_reason == "User cancelled batch"
 
 
-def test_cancel_restart_is_detected_before_response_write_can_fail():
-    request = BackendRequest(id="r-cancel", method="cancel", params={})
-    response = {
-        "type": "response",
-        "id": "r-cancel",
-        "result": {"cancelled": True, "backendRestartRequired": True},
-    }
+def test_inline_writer_policy_reasserts_zero_workers():
+    class DummyModel:
+        def __init__(self):
+            self.performance_params = {"write_workers": 2}
+            self.write_workers = 2
+            self._writer = None
 
-    assert should_restart_after_cancel(request, response) is True
+    class DummySeparator:
+        def __init__(self):
+            self.performance_params = {"write_workers": 2}
+            self.write_workers = 2
+            self.model_instance = DummyModel()
 
+    sep = DummySeparator()
+    engine = MlxSeparatorEngine(model_dir="/tmp")
+    engine._apply_inline_writer_policy(sep, 0)
+
+    assert sep.performance_params["write_workers"] == 0
+    assert sep.write_workers == 0
+    assert sep.model_instance.performance_params["write_workers"] == 0
+    assert sep.model_instance.write_workers == 0
 
 def test_runtime_stats_returns_process_memory_cpu_and_gpu_status():
     response, events = handle_request(

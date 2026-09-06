@@ -888,7 +888,10 @@ private struct AutomationRunStatusView: View {
                         .frame(maxWidth: 480)
                         .padding(.top, 2)
 
-                    Text("\(progress.doneCount)/\(max(progress.items.count, 1)) ready · \(progress.completedUnits)/\(max(progress.totalUnits, 1)) jobs")
+                    let jobsSummary = progress.attemptedUnits > progress.completedUnits
+                        ? "\(progress.completedUnits)/\(max(progress.totalUnits, 1)) completed (\(progress.attemptedUnits) attempted)"
+                        : "\(progress.completedUnits)/\(max(progress.totalUnits, 1)) jobs"
+                    Text("\(progress.doneCount)/\(max(progress.items.count, 1)) ready · \(jobsSummary)")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }

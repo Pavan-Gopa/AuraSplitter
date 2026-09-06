@@ -495,6 +495,11 @@ enum AutomationProgressItemStatus: Equatable {
 /// One planned Ready MIX output shown in the process panel.
 struct AutomationProgressItem: Identifiable, Equatable {
     var id: UUID
+    var semanticKey: String
+    var stage: Int
+    var trackID: UUID?
+    var modelID: String?
+    var stem: String?
     /// Final display name (e.g. MAIN_V(Drum).wav or MAIN_V_Lead.wav).
     var title: String
     var status: AutomationProgressItemStatus
@@ -508,6 +513,11 @@ struct AutomationProgressItem: Identifiable, Equatable {
 
     init(
         id: UUID = UUID(),
+        semanticKey: String = "",
+        stage: Int = 1,
+        trackID: UUID? = nil,
+        modelID: String? = nil,
+        stem: String? = nil,
         title: String,
         status: AutomationProgressItemStatus = .pending,
         detail: String? = nil,
@@ -516,6 +526,11 @@ struct AutomationProgressItem: Identifiable, Equatable {
         step1ElapsedSeconds: Double? = nil
     ) {
         self.id = id
+        self.semanticKey = semanticKey.isEmpty ? title : semanticKey
+        self.stage = stage
+        self.trackID = trackID
+        self.modelID = modelID
+        self.stem = stem
         self.title = title
         self.status = status
         self.detail = detail
@@ -528,6 +543,7 @@ struct AutomationProgressItem: Identifiable, Equatable {
 struct AutomationRunProgress: Equatable {
     var phase: AutomationRunPhase = .idle
     var completedUnits: Int = 0
+    var attemptedUnits: Int = 0
     var totalUnits: Int = 0
     /// Short status under the progress bar (uses model display titles, never raw ids).
     var currentMessage: String = ""

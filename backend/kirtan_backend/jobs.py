@@ -28,7 +28,7 @@ class SeparationJob:
     mdxc_override_model_segment_size: bool = False
     speed_mode: str = "latency_safe_v3"
     cache_clear_policy: str = "deferred"
-    write_workers: int = 2
+    write_workers: int = 0
     normalization: float = 0.9
     amplification: float = 0.0
     save_converted_safetensors: bool = True
@@ -77,7 +77,7 @@ class SeparationJob:
             mdxc_override_model_segment_size=mdxc_override,
             speed_mode=str(params.get("speedMode", "latency_safe_v3")),
             cache_clear_policy=str(params.get("cacheClearPolicy", "deferred")),
-            write_workers=int(params.get("writeWorkers", 2)),
+            write_workers=int(params.get("writeWorkers", params.get("write_workers", 0))),
             normalization=float(params.get("normalization", 0.9)),
             amplification=float(params.get("amplification", 0.0)),
             save_converted_safetensors=bool(params.get("saveConvertedSafetensors", True)),

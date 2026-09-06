@@ -663,3 +663,18 @@ struct RenderEstimate: Codable, Equatable {
         )
     }
 }
+
+struct BackendLifecycleInfo: Codable, Equatable {
+    var lifecycleVersion: Int?
+    var serverInstanceID: String?
+    var workerGeneration: Int?
+    var workerState: String?
+}
+
+struct BackendErrorPayload: Codable, Equatable {
+    var id: String?
+    var error: String
+    var code: String?
+    var workerGeneration: Int?
+    var cleanupConfirmed: Bool?
+}
