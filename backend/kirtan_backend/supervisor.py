@@ -185,11 +185,13 @@ class Supervisor:
         log_file: str,
         logger: logging.Logger | None = None,
         test_deadline_seconds: float | None = None,
+        parent_pid: int | None = None,
     ):
         self.model_dir = str(model_dir)
         self.log_file = str(log_file)
         self.logger = logger or logging.getLogger("kirtan_backend.supervisor")
         self.test_deadline_seconds = test_deadline_seconds
+        self.parent_pid = parent_pid
         self.server_instance_id = str(uuid.uuid4())
         self.lifecycle_version = 1
 
@@ -1707,6 +1709,8 @@ class Supervisor:
             "serverInstanceID": self.server_instance_id,
             "workerGeneration": gen,
             "workerState": st,
+            "pid": os.getpid(),
+            "parentPid": self.parent_pid,
         }
         if host and port:
             payload["tcpHost"] = host

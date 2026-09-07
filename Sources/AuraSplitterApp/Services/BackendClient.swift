@@ -48,9 +48,10 @@ final class BackendClient: ObservableObject {
 
     private var process: Process?
     private var connection: NWConnection?
-    private var inputPipe: Pipe?
+    var inputPipe: Pipe?
+    var cancelTimeoutNanoseconds: UInt64 = 2_000_000_000
     private var outputBuffer = ""
-    private var pendingRequests: [String: CheckedContinuation<[String: Any], Error>] = [:]
+    var pendingRequests: [String: CheckedContinuation<[String: Any], Error>] = [:]
     private var requestCounter = 0
     private var telemetryTask: Task<Void, Never>?
     private var isTelemetryRequestInFlight = false
@@ -67,6 +68,10 @@ final class BackendClient: ObservableObject {
     private(set) var serverInstanceID: String?
     private(set) var workerGeneration: Int?
     private(set) var workerState: String?
+    private(set) var backendPID: Int?
+    private(set) var backendParentPID: Int?
+    var tcpListenPIDResolver: (String, Int) -> Int? = BackendClient.defaultTCPListenPIDResolver
+    var processTerminator: (Int) -> Void = { pid in kill(pid_t(pid), SIGTERM) }
     private var connectionGeneration = 0
     private var activeRequestID: String?
     var cancelledRequestIDs = Set<String>()
@@ -194,6 +199,12 @@ final class BackendClient: ObservableObject {
         connection?.cancel()
         connection = nil
         isReady = false
+        backendPID = nil
+        backendParentPID = nil
+        lifecycleVersion = nil
+        serverInstanceID = nil
+        workerGeneration = nil
+        workerState = nil
         connectionFailure = nil
         outputBuffer = ""
         currentStage = "Connecting backend"
@@ -249,18 +260,76 @@ final class BackendClient: ObservableObject {
         telemetryTask?.cancel()
         telemetryTask = nil
 
-        let needsLaunch = forceRelaunch || !isTCPPortOpen(host: host, port: port)
-        if needsLaunch {
-            currentStage = forceRelaunch ? "Restarting backend" : "Starting backend"
-            statusLine = forceRelaunch ? "Stopping previous backend worker" : "Launching backend worker"
+        if forceRelaunch {
+            currentStage = "Restarting backend"
+            statusLine = "Stopping previous backend worker"
+            isReady = false
+            connection?.cancel()
+            connection = nil
+
+            if isTCPPortOpen(host: host, port: port) {
+                await reclaimBackendListener(host: host, port: port, knownPID: backendPID)
+            }
+
+            try launchDetachedTCPBackend(paths: paths, port: port)
+            try await waitForTCPPortToOpen(host: host, port: port, timeoutSeconds: 20.0)
+            try await connectTCPBackend(paths: paths, port: port, timeoutSeconds: 20.0)
+            errorMessage = nil
+            return
+        }
+
+        let portOpen = isTCPPortOpen(host: host, port: port)
+        if !portOpen {
+            currentStage = "Starting backend"
+            statusLine = "Launching backend worker"
             isReady = false
             connection?.cancel()
             connection = nil
 
             try launchDetachedTCPBackend(paths: paths, port: port)
             try await waitForTCPPortToOpen(host: host, port: port, timeoutSeconds: 20.0)
+            try await connectTCPBackend(paths: paths, port: port, timeoutSeconds: 20.0)
+            errorMessage = nil
+            return
         }
 
+        // Port is open: connect and wait for ready (short, ~2s).
+        // If shouldAdoptExistingBackend is false, refuse: disconnect, reclaim listener, launchDetachedTCPBackend with --parent-pid of this app, reconnect.
+        var adopted = false
+        do {
+            try await connectTCPBackend(paths: paths, port: port, timeoutSeconds: 2.0)
+            let currentPid = Int(ProcessInfo.processInfo.processIdentifier)
+            if Self.shouldAdoptExistingBackend(
+                lifecycleVersion: self.lifecycleVersion,
+                parentPid: self.backendParentPID,
+                currentPid: currentPid
+            ) {
+                adopted = true
+            }
+        } catch {
+            adopted = false
+        }
+
+        if adopted {
+            errorMessage = nil
+            return
+        }
+
+        currentStage = "Starting backend"
+        statusLine = "Reclaiming backend worker"
+        isReady = false
+        connection?.cancel()
+        connection = nil
+
+        let stalePID = self.backendPID
+        self.backendPID = nil
+        self.backendParentPID = nil
+        self.lifecycleVersion = nil
+
+        await reclaimBackendListener(host: host, port: port, knownPID: stalePID)
+
+        try launchDetachedTCPBackend(paths: paths, port: port)
+        try await waitForTCPPortToOpen(host: host, port: port, timeoutSeconds: 20.0)
         try await connectTCPBackend(paths: paths, port: port, timeoutSeconds: 20.0)
         errorMessage = nil
     }
@@ -273,6 +342,12 @@ final class BackendClient: ObservableObject {
         inputPipe = nil
         cancelPendingRequests(throwing: BackendClientError.cancelled)
         isReady = false
+        backendPID = nil
+        backendParentPID = nil
+        lifecycleVersion = nil
+        serverInstanceID = nil
+        workerGeneration = nil
+        workerState = nil
         isProcessing = false
         isCancelling = false
         statusLine = "Backend stopped"
@@ -573,15 +648,34 @@ final class BackendClient: ObservableObject {
             cancelParams["targetRequestID"] = targetID
         }
 
+        let cancelRequestID = nextRequestID()
         var cancelAcked = false
+
+        let timeoutNanos = cancelTimeoutNanoseconds
+        let timeoutTask = Task { [weak self] in
+            guard (try? await Task.sleep(nanoseconds: timeoutNanos)) != nil else { return }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if let continuation = self.pendingRequests.removeValue(forKey: cancelRequestID) {
+                    continuation.resume(throwing: BackendClientError.timeout)
+                }
+            }
+        }
+
         do {
-            let resp = try await sendRequest(method: "cancel", params: cancelParams)
+            let resp = try await sendRequest(method: "cancel", params: cancelParams, requestID: cancelRequestID)
+            timeoutTask.cancel()
             if let status = resp["status"] as? String, status == "cancelling" {
                 cancelAcked = true
             }
         } catch {
+            timeoutTask.cancel()
+            if let continuation = pendingRequests.removeValue(forKey: cancelRequestID) {
+                continuation.resume(throwing: error)
+            }
             appendLog("Backend cancel request failed: \(error.localizedDescription)\n")
         }
+        guard isCancelling else { return }
 
         if cancelAcked {
             if let targetID {
@@ -599,25 +693,28 @@ final class BackendClient: ObservableObject {
             return
         }
 
-        // Bounded wait up to 40 seconds for confirmation/terminal
-        let cancelStart = Date()
-        while isProcessing && Date().timeIntervalSince(cancelStart) < 40.0 {
-            try? await Task.sleep(nanoseconds: 100_000_000)
+        // Timeout, send failure, or unacknowledged:
+        // Resume pending as BackendClientError.cancelled (not backend(NWError)),
+        // isCancelling=false, isProcessing=false, then forceRelaunch (reclaim+own worker)
+        // so the next Start is not stuck on the dead listener.
+        if let targetID {
+            cancelledRequestIDs.insert(targetID)
         }
-
-        if isProcessing {
-            // Absence of confirmation => unavailable, not cancelled-success
-            isReady = false
-            currentStage = "Backend unavailable"
-            statusLine = "Backend unavailable: cleanup unconfirmed"
-            cancelPendingRequests(throwing: BackendClientError.backend("Backend unavailable: cancellation cleanup unconfirmed"))
-            connection?.cancel()
-            connection = nil
-        } else {
-            currentStage = "Cancelled"
-            statusLine = "Cancelled by user"
-        }
+        cancelPendingRequests(throwing: BackendClientError.cancelled)
+        isProcessing = false
         isCancelling = false
+        currentStage = "Cancelled"
+        statusLine = "Cancelled by user"
+        connection?.cancel()
+        connection = nil
+        isReady = false
+
+        if let port = paths.tcpPort {
+            Task { [weak self] in
+                guard let self else { return }
+                try? await self.ensureTCPBackendRunning(paths: paths, port: port, forceRelaunch: true)
+            }
+        }
     }
 
     func restartBackend() async {
@@ -682,7 +779,7 @@ final class BackendClient: ObservableObject {
         }
     }
 
-    private func sendRequest(method: String, params: [String: Any], requestID explicitRequestID: String? = nil) async throws -> [String: Any] {
+    func sendRequest(method: String, params: [String: Any], requestID explicitRequestID: String? = nil) async throws -> [String: Any] {
         guard isReady, inputPipe != nil || connection != nil else {
             throw BackendClientError.notRunning
         }
@@ -691,26 +788,45 @@ final class BackendClient: ObservableObject {
         let request: [String: Any] = ["id": requestID, "method": method, "params": params]
         let data = try JSONSerialization.data(withJSONObject: request)
 
-        return try await withCheckedThrowingContinuation { continuation in
-            pendingRequests[requestID] = continuation
-
-            var line = data
-            line.append(contentsOf: "\n".utf8)
-            if let pipe = inputPipe {
-                pipe.fileHandleForWriting.write(line)
-            } else if let connection = connection {
-                let currentGen = self.connectionGeneration
-                connection.send(content: line, completion: .contentProcessed { [weak self] error in
-                    guard let error else { return }
-                    Task { @MainActor [weak self] in
-                        guard let self, self.connectionGeneration == currentGen else { return }
-                        if let continuation = self.pendingRequests.removeValue(forKey: requestID) {
-                            continuation.resume(throwing: BackendClientError.backend(error.localizedDescription))
-                        }
+        return try await withTaskCancellationHandler(
+            operation: {
+                if Task.isCancelled {
+                    throw BackendClientError.cancelled
+                }
+                return try await withCheckedThrowingContinuation { continuation in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: BackendClientError.cancelled)
+                        return
                     }
-                })
+                    self.pendingRequests[requestID] = continuation
+
+                    var line = data
+                    line.append(contentsOf: "\n".utf8)
+                    if let pipe = self.inputPipe {
+                        pipe.fileHandleForWriting.write(line)
+                    } else if let connection = self.connection {
+                        let currentGen = self.connectionGeneration
+                        connection.send(content: line, completion: .contentProcessed { [weak self] error in
+                            guard let error else { return }
+                            Task { @MainActor [weak self] in
+                                guard let self, self.connectionGeneration == currentGen else { return }
+                                if let continuation = self.pendingRequests.removeValue(forKey: requestID) {
+                                    continuation.resume(throwing: BackendClientError.backend(error.localizedDescription))
+                                }
+                            }
+                        })
+                    }
+                }
+            },
+            onCancel: {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let continuation = self.pendingRequests.removeValue(forKey: requestID) {
+                        continuation.resume(throwing: BackendClientError.cancelled)
+                    }
+                }
             }
-        }
+        )
     }
 
     private func launchDetachedTCPBackend(paths: BackendPaths, port: Int) throws {
@@ -770,6 +886,70 @@ final class BackendClient: ObservableObject {
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
             throw BackendClientError.launchFailed("Backend launcher exited with status \(proc.terminationStatus).")
+        }
+    }
+
+    static func isLoopbackHost(_ host: String) -> Bool {
+        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalized == "127.0.0.1" || normalized == "localhost" || normalized == "::1" || normalized == "::ffff:127.0.0.1"
+    }
+
+    static func shouldAdoptExistingBackend(
+        lifecycleVersion: Int?,
+        parentPid: Int?,
+        currentPid: Int
+    ) -> Bool {
+        guard lifecycleVersion != nil else { return false }
+        guard let parentPid else { return false }
+        return parentPid == currentPid
+    }
+
+    static func defaultTCPListenPIDResolver(host: String, port: Int) -> Int? {
+        guard isLoopbackHost(host) else { return nil }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        proc.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else { return nil }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            guard let output = String(data: data, encoding: .utf8) else { return nil }
+            let appPID = Int(ProcessInfo.processInfo.processIdentifier)
+            let pids = output
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .compactMap { Int($0) }
+                .filter { $0 > 0 && $0 != appPID }
+            let uniquePids = Array(Set(pids))
+            guard uniquePids.count == 1, let uniquePID = uniquePids.first else {
+                return nil
+            }
+            return uniquePID
+        } catch {
+            return nil
+        }
+    }
+
+    func reclaimBackendListener(host: String, port: Int, knownPID: Int?) async {
+        let appPID = Int(ProcessInfo.processInfo.processIdentifier)
+        var targetPID: Int? = nil
+
+        if let knownPID, knownPID > 0, knownPID != appPID {
+            targetPID = knownPID
+        } else if Self.isLoopbackHost(host) {
+            if let resolvedPID = tcpListenPIDResolver(host, port), resolvedPID > 0, resolvedPID != appPID {
+                targetPID = resolvedPID
+            }
+        }
+
+        if let targetPID {
+            appendLog("Reclaiming backend listener PID \(targetPID) on \(host):\(port)\n")
+            processTerminator(targetPID)
+            _ = try? await waitForTCPPortToClose(host: host, port: port, timeoutSeconds: 3.0, throwOnTimeout: false)
         }
     }
 
@@ -844,15 +1024,35 @@ final class BackendClient: ObservableObject {
         }
     }
 
-    private func handleConnectionLost(error: Error?, generation: Int) {
-        guard connectionGeneration == generation else { return }
+    func handleConnectionLost(error: Error?, generation: Int? = nil) {
+        if let generation {
+            guard connectionGeneration == generation else { return }
+        }
+        connectionGeneration += 1
         isReady = false
+        connection?.cancel()
+        connection = nil
+
+        if isCancelling {
+            currentStage = "Cancelled"
+            statusLine = "Cancelled by user"
+            cancelPendingRequests(throwing: BackendClientError.cancelled)
+            isCancelling = false
+            isProcessing = false
+
+            if let paths = backendPaths, let port = paths.tcpPort {
+                Task { [weak self] in
+                    guard let self else { return }
+                    try? await self.ensureTCPBackendRunning(paths: paths, port: port, forceRelaunch: true)
+                }
+            }
+            return
+        }
+
         currentStage = "Backend unavailable"
         statusLine = "Backend disconnected"
         let clientError = BackendClientError.backend(error?.localizedDescription ?? "Backend disconnected unexpectedly")
         cancelPendingRequests(throwing: clientError)
-        connection?.cancel()
-        connection = nil
     }
 
     private func handleStdout(_ text: String, generation: Int) {
@@ -905,6 +1105,8 @@ final class BackendClient: ObservableObject {
             serverInstanceID = message["serverInstanceID"] as? String
             workerGeneration = message["workerGeneration"] as? Int
             workerState = message["workerState"] as? String
+            backendPID = message["pid"] as? Int
+            backendParentPID = message["parentPid"] as? Int
             statusLine = "Backend ready"
             currentStage = "Ready"
             refreshBackendLogFromFile()

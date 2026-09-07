@@ -112,6 +112,8 @@ def ready_payload(args, log_path: Path) -> dict:
         "modelDir": str(args.model_dir),
         "logFile": str(log_path),
         "lifecycleVersion": 1,
+        "pid": os.getpid(),
+        "parentPid": getattr(args, "parent_pid", None),
     }
     if args.tcp_host and args.tcp_port:
         payload["tcpHost"] = args.tcp_host
@@ -492,7 +494,12 @@ def main(argv: list[str] | None = None) -> int:
 
     os.environ["KIRTAN_BACKEND_ROLE"] = "supervisor"
     logger.info("Starting supervisor model_dir=%s log_file=%s", args.model_dir, log_path)
-    supervisor = Supervisor(model_dir=args.model_dir, log_file=str(log_path), logger=logger)
+    supervisor = Supervisor(
+        model_dir=args.model_dir,
+        log_file=str(log_path),
+        logger=logger,
+        parent_pid=getattr(args, "parent_pid", None),
+    )
     supervisor.spawn_worker()
 
     try:

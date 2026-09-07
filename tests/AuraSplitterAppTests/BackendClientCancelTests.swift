@@ -91,4 +91,173 @@ final class BackendClientCancelTests: XCTestCase {
         XCTAssertFalse(BackendClient.shouldSuppressErrorMessage(code: nil, requestID: nil, cancelledRequestIDs: ["r1"]))
         XCTAssertFalse(BackendClient.shouldSuppressErrorMessage(code: nil, requestID: nil, cancelledRequestIDs: []))
     }
+
+    func testCancelDisconnectWithNWError54DoesNotSetErrorMessageAndResumesPendingAsCancelled() async {
+        let client = BackendClient()
+        client.isProcessing = true
+        client.isCancelling = true
+
+        let expectation = expectation(description: "Continuation resumed with cancelled error")
+        let requestID = "req-test-sep"
+
+        Task {
+            do {
+                _ = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+                    client.pendingRequests[requestID] = continuation
+                }
+                XCTFail("Should not have succeeded")
+            } catch BackendClientError.cancelled {
+                expectation.fulfill()
+            } catch {
+                XCTFail("Expected BackendClientError.cancelled, got \(error)")
+            }
+        }
+
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        let nwError = NSError(domain: "NSPOSIXErrorDomain", code: 54, userInfo: [NSLocalizedDescriptionKey: "Connection reset by peer"])
+        client.handleConnectionLost(error: nwError)
+
+        await fulfillment(of: [expectation], timeout: 2.0)
+
+        XCTAssertNil(client.errorMessage, "cancel-disconnect with NWError 54 must NOT set errorMessage")
+        XCTAssertFalse(client.isCancelling, "isCancelling must reset to false")
+        XCTAssertFalse(client.isProcessing, "isProcessing must reset to false")
+        XCTAssertEqual(client.currentStage, "Cancelled")
+        XCTAssertEqual(client.statusLine, "Cancelled by user")
+    }
+
+    func testCancelDisconnectWithNilErrorDoesNotSetErrorMessageAndResumesPendingAsCancelled() async {
+        let client = BackendClient()
+        client.isProcessing = true
+        client.isCancelling = true
+
+        let expectation = expectation(description: "Continuation resumed with cancelled error")
+        let requestID = "req-test-eof"
+
+        Task {
+            do {
+                _ = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+                    client.pendingRequests[requestID] = continuation
+                }
+                XCTFail("Should not have succeeded")
+            } catch BackendClientError.cancelled {
+                expectation.fulfill()
+            } catch {
+                XCTFail("Expected BackendClientError.cancelled, got \(error)")
+            }
+        }
+
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        client.handleConnectionLost(error: nil)
+
+        await fulfillment(of: [expectation], timeout: 2.0)
+
+        XCTAssertNil(client.errorMessage, "cancel-disconnect with nil error must NOT set errorMessage")
+        XCTAssertFalse(client.isCancelling)
+        XCTAssertFalse(client.isProcessing)
+    }
+
+    func testDisconnectWhileNotCancellingSetsBackendErrorOnPendingRequests() async {
+        let client = BackendClient()
+        client.isProcessing = true
+        client.isCancelling = false
+
+        let expectation = expectation(description: "Continuation resumed with backend error")
+        let requestID = "req-test-fail"
+
+        Task {
+            do {
+                _ = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+                    client.pendingRequests[requestID] = continuation
+                }
+                XCTFail("Should not have succeeded")
+            } catch BackendClientError.backend(let msg) {
+                XCTAssertTrue(msg.contains("Connection reset by peer"))
+                expectation.fulfill()
+            } catch {
+                XCTFail("Expected BackendClientError.backend, got \(error)")
+            }
+        }
+
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        let nwError = NSError(domain: "NSPOSIXErrorDomain", code: 54, userInfo: [NSLocalizedDescriptionKey: "Connection reset by peer"])
+        client.handleConnectionLost(error: nwError)
+
+        await fulfillment(of: [expectation], timeout: 2.0)
+
+        XCTAssertEqual(client.currentStage, "Backend unavailable")
+        XCTAssertEqual(client.statusLine, "Backend disconnected")
+    }
+
+    func testCancelOperationTimesOutWithinTwoAndAHalfSecondsWhenBackendDoesNotRespond() async {
+        let client = BackendClient()
+        client.isReady = true
+        client.isProcessing = true
+        client.inputPipe = Pipe()
+
+        let activeExpectation = expectation(description: "Active operation resumed as cancelled")
+        let activeRequestID = "req-active-sep"
+        Task {
+            do {
+                _ = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
+                    client.pendingRequests[activeRequestID] = continuation
+                }
+                XCTFail("Should not have succeeded")
+            } catch BackendClientError.cancelled {
+                activeExpectation.fulfill()
+            } catch {
+                XCTFail("Expected BackendClientError.cancelled, got \(error)")
+            }
+        }
+
+        let cancelExpectation = expectation(description: "Cancel returns within 2.5s when no ACK arrives")
+        let start = Date()
+
+        Task { @MainActor in
+            await client.cancelCurrentOperation()
+            cancelExpectation.fulfill()
+        }
+
+        await fulfillment(of: [activeExpectation, cancelExpectation], timeout: 3.0)
+
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertLessThanOrEqual(elapsed, 2.5, "Cancel operation must return within ~2.5s when no ACK arrives, elapsed: \(elapsed)s")
+        XCTAssertGreaterThanOrEqual(elapsed, 1.8, "Cancel operation must wait for the ~2s timeout before returning, elapsed: \(elapsed)s")
+        XCTAssertNil(client.errorMessage, "Timeout cancel must NOT set errorMessage")
+        XCTAssertFalse(client.isCancelling, "isCancelling must reset to false")
+        XCTAssertFalse(client.isProcessing, "isProcessing must reset to false")
+        XCTAssertEqual(client.currentStage, "Cancelled")
+        XCTAssertEqual(client.statusLine, "Cancelled by user")
+    }
+
+    func testSendRequestObservesTaskCancellationAndResumesContinuation() async {
+        let client = BackendClient()
+        client.isReady = true
+        client.inputPipe = Pipe()
+
+        let expectation = expectation(description: "sendRequest throws cancelled on task cancellation")
+        let requestID = "req-send-to-cancel"
+
+        let task = Task {
+            do {
+                _ = try await client.sendRequest(method: "test_method", params: [:], requestID: requestID)
+                XCTFail("sendRequest should have been cancelled")
+            } catch BackendClientError.cancelled {
+                expectation.fulfill()
+            } catch {
+                XCTFail("Expected BackendClientError.cancelled, got \(error)")
+            }
+        }
+
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertNotNil(client.pendingRequests[requestID], "Continuation should be registered in pendingRequests")
+
+        task.cancel()
+
+        await fulfillment(of: [expectation], timeout: 2.0)
+        XCTAssertNil(client.pendingRequests[requestID], "Continuation should be removed from pendingRequests")
+    }
 }

@@ -2133,3 +2133,47 @@ def test_parent_watchdog_handles_oserror_esrch():
         assert not t.is_alive()
         assert mock_sup.shutdown.called
         assert on_dead_called.is_set()
+
+
+def test_ready_payload_server_includes_pid_and_parent_pid():
+    from types import SimpleNamespace
+    from pathlib import Path
+    from kirtan_backend.server import ready_payload
+
+    args = SimpleNamespace(
+        model_dir=Path("/models"),
+        tcp_host=None,
+        tcp_port=None,
+        parent_pid=12345,
+    )
+    payload = ready_payload(args, Path("/logs/backend.log"))
+    assert payload["type"] == "ready"
+    assert payload["pid"] == os.getpid()
+    assert payload["parentPid"] == 12345
+    assert payload["lifecycleVersion"] == 1
+
+    args_no_parent = SimpleNamespace(
+        model_dir=Path("/models"),
+        tcp_host=None,
+        tcp_port=None,
+    )
+    payload_no_parent = ready_payload(args_no_parent, Path("/logs/backend.log"))
+    assert payload_no_parent["pid"] == os.getpid()
+    assert payload_no_parent["parentPid"] is None
+
+
+def test_supervisor_ready_payload_includes_pid_and_parent_pid(supervisor_factory):
+    make_sup, _, _ = supervisor_factory
+    sup = make_sup(parent_pid=54321)
+    payload = sup.ready_payload("127.0.0.1", 51273)
+    assert payload["type"] == "ready"
+    assert payload["pid"] == os.getpid()
+    assert payload["parentPid"] == 54321
+    assert payload["lifecycleVersion"] == 1
+    assert payload["tcpHost"] == "127.0.0.1"
+    assert payload["tcpPort"] == 51273
+
+    sup_default = make_sup()
+    payload_default = sup_default.ready_payload()
+    assert payload_default["pid"] == os.getpid()
+    assert payload_default["parentPid"] is None
