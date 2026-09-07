@@ -3,7 +3,24 @@ import XCTest
 
 @MainActor
 final class BackendClientRecoveryTests: XCTestCase {
-    private func pipeClient() -> BackendClient {
+    private final class MethodRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _methods: [String] = []
+
+        func record(_ method: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            _methods.append(method)
+        }
+
+        var methods: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return _methods
+        }
+    }
+
+    private func pipeClient(onMethod: (@Sendable (String) -> Void)? = nil) -> BackendClient {
         let client = BackendClient()
         client.isReady = true
         let pipe = Pipe()
@@ -16,6 +33,7 @@ final class BackendClientRecoveryTests: XCTestCase {
                       let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
                       let id = obj["id"] as? String,
                       let method = obj["method"] as? String else { continue }
+                onMethod?(method)
                 if method == "model_cache" {
                     Task { @MainActor in
                         client?.parseMessage("""
@@ -85,7 +103,8 @@ final class BackendClientRecoveryTests: XCTestCase {
     }
 
     func testSeparateOnNeedsRecoveryRecoversWorkerThenSeparatesAndSucceeds() async throws {
-        let client = pipeClient()
+        let recorder = MethodRecorder()
+        let client = pipeClient(onMethod: { recorder.record($0) })
         let separated = expectation(description: "Separation completes successfully after recovery")
 
         Task {
@@ -142,6 +161,9 @@ final class BackendClientRecoveryTests: XCTestCase {
         await fulfillment(of: [separated], timeout: 2.0)
         XCTAssertNil(client.errorMessage, "No error message should be set on successful recovery and separation")
         XCTAssertEqual(client.currentStage, "Complete")
+        let recordedMethods = recorder.methods
+        let operationalMethods = recordedMethods.filter { $0 == "separate" || $0 == "recover_worker" }
+        XCTAssertEqual(operationalMethods, ["separate", "recover_worker", "separate"], "needs_recovery must send recover_worker then retry separate")
     }
 
     func testSeparateOnNeedsRecoveryThrowsLeftoverNeedsRecoveryWhenRetryFailsWithNeedsRecovery() async throws {
@@ -247,6 +269,115 @@ final class BackendClientRecoveryTests: XCTestCase {
         await fulfillment(of: [recovered], timeout: 2.0)
         XCTAssertEqual(client.workerGeneration, 3)
         XCTAssertNil(client.errorMessage)
+    }
+
+    func testSeparateOnBusyRetriesWithoutRecoverWorkerThenSucceeds() async throws {
+        let recorder = MethodRecorder()
+        let client = pipeClient(onMethod: { recorder.record($0) })
+        let separated = expectation(description: "Separation completes successfully after busy retry")
+
+        Task {
+            do {
+                let summary = try await client.separate(
+                    inputURL: URL(fileURLWithPath: "/tmp/song.wav"),
+                    outputDirectory: URL(fileURLWithPath: "/tmp/out"),
+                    settings: SeparationSettings(),
+                    processPreset: nil,
+                    busyPollIntervalNanoseconds: 20_000_000
+                )
+                XCTAssertEqual(summary.files.map(\.path), ["/tmp/out/vocals.flac"])
+                separated.fulfill()
+            } catch {
+                XCTFail("Separate failed unexpectedly: \(error)")
+            }
+        }
+
+        // 1. Initial separate request
+        guard await waitForRequests(1, client: client) else {
+            return XCTFail("Initial separate request not registered")
+        }
+        let initialSepID = try XCTUnwrap(client.pendingRequests.keys.first)
+
+        // Backend responds with busy
+        client.parseMessage("""
+        {"type":"error","id":"\(initialSepID)","code":"busy","error":"Backend is busy with another job"}
+        """)
+
+        // 2. Client waits poll interval and retries separate directly (NO recover_worker)
+        guard await waitForRequests(1, client: client) else {
+            return XCTFail("Retried separate request not registered")
+        }
+        let retrySepID = try XCTUnwrap(client.pendingRequests.keys.first)
+        XCTAssertNotEqual(retrySepID, initialSepID)
+
+        // Backend completes separation
+        client.parseMessage("""
+        {"type":"response","id":"\(retrySepID)","result":{"model":"test-model","elapsedSeconds":1.5,"files":[{"stem":"vocals","path":"/tmp/out/vocals.flac","sizeBytes":1024}]}}
+        """)
+
+        await fulfillment(of: [separated], timeout: 2.0)
+        XCTAssertNil(client.errorMessage, "No error message should be set on successful busy retry and separation")
+        XCTAssertEqual(client.currentStage, "Complete")
+
+        let methods = recorder.methods
+        let operationalMethods = methods.filter { $0 == "separate" || $0 == "recover_worker" }
+        XCTAssertEqual(operationalMethods, ["separate", "separate"], "Must only send separate methods; zero recover_worker")
+        XCTAssertEqual(methods.filter { $0 == "recover_worker" }.count, 0, "Zero recover_worker calls allowed on busy")
+    }
+
+    func testSeparateOnBusyExceedingCeilingThrowsBusyWithoutRecoverWorker() async throws {
+        let recorder = MethodRecorder()
+        let client = pipeClient(onMethod: { recorder.record($0) })
+        let failedExpectation = expectation(description: "Separate throws busy when ceiling is exceeded")
+
+        Task {
+            do {
+                _ = try await client.separate(
+                    inputURL: URL(fileURLWithPath: "/tmp/song.wav"),
+                    outputDirectory: URL(fileURLWithPath: "/tmp/out"),
+                    settings: SeparationSettings(),
+                    processPreset: nil,
+                    busyTimeoutSeconds: 0.05,
+                    busyPollIntervalNanoseconds: 10_000_000
+                )
+                XCTFail("Separate should have thrown .busy")
+            } catch BackendClientError.busy {
+                failedExpectation.fulfill()
+            } catch {
+                XCTFail("Expected BackendClientError.busy, got \(error)")
+            }
+        }
+
+        // 1. Initial separate request
+        guard await waitForRequests(1, client: client) else {
+            return XCTFail("Initial separate request not registered")
+        }
+        let initialSepID = try XCTUnwrap(client.pendingRequests.keys.first)
+
+        // Backend responds with busy
+        client.parseMessage("""
+        {"type":"error","id":"\(initialSepID)","code":"busy","error":"Backend is busy with another job"}
+        """)
+
+        // Loop responding with busy until ceiling reached
+        let deadline = Date().addingTimeInterval(1.0)
+        while Date() < deadline {
+            if await waitForRequests(1, client: client, timeout: 0.1) {
+                if let reqID = client.pendingRequests.keys.first {
+                    client.parseMessage("""
+                    {"type":"error","id":"\(reqID)","code":"busy","error":"Backend is busy with another job"}
+                    """)
+                }
+            }
+            if !client.isProcessing {
+                break
+            }
+        }
+
+        await fulfillment(of: [failedExpectation], timeout: 2.0)
+        XCTAssertFalse(client.isProcessing, "Client must not remain in processing state")
+        let methods = recorder.methods
+        XCTAssertEqual(methods.filter { $0 == "recover_worker" }.count, 0, "Zero recover_worker calls allowed on busy")
     }
 
     func testCancelACKThenFollowingSeparateSendsRecoverWorkerThenSeparateAndSucceeds() async throws {

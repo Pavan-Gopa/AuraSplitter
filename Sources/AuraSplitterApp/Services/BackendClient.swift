@@ -570,7 +570,9 @@ final class BackendClient: ObservableObject {
         inputURL: URL,
         outputDirectory: URL,
         settings: SeparationSettings,
-        processPreset: ProcessSettingsPreset?
+        processPreset: ProcessSettingsPreset?,
+        busyTimeoutSeconds: Double = 15.0,
+        busyPollIntervalNanoseconds: UInt64 = 200_000_000
     ) async throws -> SeparationSummary {
         guard !isCancelling else {
             throw BackendClientError.cancelled
@@ -633,14 +635,14 @@ final class BackendClient: ObservableObject {
         }
 
         let initialRequestID = nextRequestID()
-        let result: [String: Any]
+        var result: [String: Any]
         do {
             result = try await sendSeparateRequest(params: params, requestID: initialRequestID)
         } catch BackendClientError.cancelled {
             currentStage = "Cancelled"
             statusLine = "Cancelled by user"
             throw BackendClientError.cancelled
-        } catch BackendClientError.needsRecovery, BackendClientError.busy {
+        } catch BackendClientError.needsRecovery {
             if isCancelling || Task.isCancelled {
                 currentStage = "Cancelled"
                 statusLine = "Cancelled by user"
@@ -671,6 +673,45 @@ final class BackendClient: ObservableObject {
                 currentStage = "Cancelled"
                 statusLine = "Cancelled by user"
                 throw BackendClientError.cancelled
+            }
+        } catch BackendClientError.busy {
+            if isCancelling || Task.isCancelled {
+                currentStage = "Cancelled"
+                statusLine = "Cancelled by user"
+                throw BackendClientError.cancelled
+            }
+            let start = Date()
+            while true {
+                if Date().timeIntervalSince(start) >= busyTimeoutSeconds {
+                    throw BackendClientError.busy
+                }
+                do {
+                    try await Task.sleep(nanoseconds: busyPollIntervalNanoseconds)
+                } catch {
+                    currentStage = "Cancelled"
+                    statusLine = "Cancelled by user"
+                    throw BackendClientError.cancelled
+                }
+                if isCancelling || Task.isCancelled {
+                    currentStage = "Cancelled"
+                    statusLine = "Cancelled by user"
+                    throw BackendClientError.cancelled
+                }
+                let retryRequestID = nextRequestID()
+                do {
+                    result = try await sendSeparateRequest(params: params, requestID: retryRequestID)
+                    break
+                } catch BackendClientError.busy {
+                    continue
+                } catch BackendClientError.cancelled {
+                    currentStage = "Cancelled"
+                    statusLine = "Cancelled by user"
+                    throw BackendClientError.cancelled
+                } catch is CancellationError {
+                    currentStage = "Cancelled"
+                    statusLine = "Cancelled by user"
+                    throw BackendClientError.cancelled
+                }
             }
         }
         let summary = try decodeObject(SeparationSummary.self, from: result)
