@@ -111,6 +111,10 @@ final class PreviewStore: ObservableObject {
                 analysisError = nil
                 isAnalyzing = false
             }
+        } catch BackendClientError.busy {
+            if selection == .source(id) {
+                isAnalyzing = false
+            }
         } catch {
             if selection == .source(id) {
                 analysisError = error.localizedDescription
@@ -175,6 +179,10 @@ final class PreviewStore: ObservableObject {
             analysis = result
             analysisError = nil
             isAnalyzing = false
+        } catch BackendClientError.busy {
+            resultCache.remove(path)
+            guard selection == sel else { return }
+            isAnalyzing = false
         } catch {
             if !FileManager.default.fileExists(atPath: path) {
                 resultCache.remove(path)
@@ -195,8 +203,8 @@ final class PreviewStore: ObservableObject {
     }
 
     func prewarmResultPreviews(for stems: [StemFile]) {
-        for stem in stems {
-            Task {
+        Task {
+            for stem in stems {
                 await analyzeResultStem(path: stem.path)
             }
         }

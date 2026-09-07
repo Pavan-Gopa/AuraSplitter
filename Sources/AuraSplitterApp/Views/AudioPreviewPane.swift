@@ -59,11 +59,11 @@ struct AudioPreviewPane: View {
             }
             .buttonStyle(.borderless)
             .keyboardShortcut(.space, modifiers: [])
-            .disabled(analysis == nil)
+            .disabled(!canPlay)
             .help(isPlayingCurrentSource ? "Pause source preview" : "Play source preview")
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(analysis?.filename ?? "Audio Preview")
+                Text(analysis?.filename ?? (player.playingPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Audio Preview"))
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -194,19 +194,34 @@ struct AudioPreviewPane: View {
         }
     }
 
+    static func canPlay(player: AudioPreviewPlayer, analysis: AudioAnalysis?) -> Bool {
+        analysis != nil || player.playingPath != nil
+    }
+
+    var canPlay: Bool {
+        Self.canPlay(player: player, analysis: analysis)
+    }
+
+    private var currentPath: String? {
+        analysis?.path ?? player.playingPath
+    }
+
     private var isPlayingCurrentSource: Bool {
-        guard let analysis else { return false }
-        return player.playingPath == analysis.path && player.isPlaying
+        guard let currentPath else { return false }
+        return player.playingPath == currentPath && player.isPlaying
     }
 
     private var currentPreviewTime: Double {
-        guard let analysis, player.playingPath == analysis.path else { return 0 }
-        return min(max(0, player.currentTime), analysis.durationSeconds)
+        guard let currentPath, player.playingPath == currentPath else { return 0 }
+        let duration = analysis?.durationSeconds ?? player.duration
+        guard duration > 0 else { return player.currentTime }
+        return min(max(0, player.currentTime), duration)
     }
 
     private var timeLineText: String {
-        guard let analysis else { return "0:00 / 0:00" }
-        return "\(FileHelpers.formattedTimestamp(currentPreviewTime)) / \(FileHelpers.formattedTimestamp(analysis.durationSeconds))"
+        guard currentPath != nil else { return "0:00 / 0:00" }
+        let duration = analysis?.durationSeconds ?? player.duration
+        return "\(FileHelpers.formattedTimestamp(currentPreviewTime)) / \(FileHelpers.formattedTimestamp(duration))"
     }
 
     private var volumeControl: some View {
@@ -338,8 +353,8 @@ struct AudioPreviewPane: View {
     }
 
     private func togglePlayback() {
-        guard let analysis else { return }
-        player.toggle(path: analysis.path)
+        guard let currentPath else { return }
+        player.toggle(path: currentPath)
     }
 
     private func drawPlaceholder(context: inout GraphicsContext, size: CGSize, message: String?) {

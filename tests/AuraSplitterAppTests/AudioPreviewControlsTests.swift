@@ -29,4 +29,13 @@ final class AudioPreviewControlsTests: XCTestCase {
         XCTAssertEqual(AudioPreviewLayerSettings.clampIntensity(1.4), 1.4)
         XCTAssertEqual(AudioPreviewLayerSettings.clampIntensity(3.0), 2)
     }
+
+    @MainActor
+    func testPlayEnabledWhenPathLoadedEvenIfAnalysisNil() {
+        let player = AudioPreviewPlayer()
+        XCTAssertFalse(AudioPreviewPane.canPlay(player: player, analysis: nil))
+
+        player.playingPath = "/tmp/stem.wav"
+        XCTAssertTrue(AudioPreviewPane.canPlay(player: player, analysis: nil))
+    }
 }

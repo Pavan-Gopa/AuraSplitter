@@ -36,6 +36,21 @@ final class AudioPreviewAnalysisCacheTests: XCTestCase {
         XCTAssertTrue(cache.shouldStartAnalysis(for: path))
     }
 
+    func testBusyErrorDoesNotPermanentlyBlockShouldStartAnalysis() {
+        var cache = AudioPreviewAnalysisCache()
+        let path = "/tmp/stem-busy.wav"
+
+        XCTAssertTrue(cache.shouldStartAnalysis(for: path))
+        XCTAssertTrue(cache.isAnalyzing(path))
+
+        // When storeError receives a busy message, it does not store it as a permanent error
+        cache.storeError("Backend is busy.", for: path)
+
+        XCTAssertNil(cache.error(for: path))
+        XCTAssertFalse(cache.isAnalyzing(path))
+        XCTAssertTrue(cache.shouldStartAnalysis(for: path), "Busy error must not permanently block shouldStartAnalysis")
+    }
+
     private func makeAnalysis(path: String) -> AudioAnalysis {
         AudioAnalysis(
             path: path,

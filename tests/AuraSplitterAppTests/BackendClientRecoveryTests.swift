@@ -325,6 +325,105 @@ final class BackendClientRecoveryTests: XCTestCase {
         XCTAssertEqual(methods.filter { $0 == "recover_worker" }.count, 0, "Zero recover_worker calls allowed on busy")
     }
 
+    func testAnalyzeAudioOnBusyRetriesWithoutRecoverWorkerThenSucceeds() async throws {
+        let recorder = MethodRecorder()
+        let client = pipeClient(onMethod: { recorder.record($0) })
+        let analyzed = expectation(description: "Analysis completes successfully after busy retry")
+
+        Task {
+            do {
+                let analysis = try await client.analyzeAudio(
+                    url: URL(fileURLWithPath: "/tmp/nonexistent-large-file.wav"),
+                    busyPollIntervalNanoseconds: 20_000_000
+                )
+                XCTAssertEqual(analysis.path, "/tmp/nonexistent-large-file.wav")
+                analyzed.fulfill()
+            } catch {
+                XCTFail("analyzeAudio failed unexpectedly: \(error)")
+            }
+        }
+
+        // 1. Initial analyze_audio request
+        guard await waitForRequests(1, client: client) else {
+            return XCTFail("Initial analyze_audio request not registered")
+        }
+        let initialID = try XCTUnwrap(client.pendingRequests.keys.first)
+
+        // Backend responds with busy
+        client.parseMessage("""
+        {"type":"error","id":"\(initialID)","code":"busy","error":"Backend is busy with another job"}
+        """)
+
+        // 2. Client waits poll interval and retries analyze_audio directly (NO recover_worker)
+        guard await waitForRequests(1, client: client) else {
+            return XCTFail("Retried analyze_audio request not registered")
+        }
+        let retryID = try XCTUnwrap(client.pendingRequests.keys.first)
+        XCTAssertNotEqual(retryID, initialID)
+
+        // Backend completes analysis
+        client.parseMessage("""
+        {"type":"response","id":"\(retryID)","result":{"path":"/tmp/nonexistent-large-file.wav","filename":"nonexistent-large-file.wav","durationSeconds":12.0,"sampleRate":44100,"channels":2,"peakDb":-1.5,"clipped":false,"waveformPeaks":[0.1,0.2],"spectrogram":{"columns":2,"bins":2,"values":[0.1,0.2,0.3,0.4]}}}
+        """)
+
+        await fulfillment(of: [analyzed], timeout: 2.0)
+        XCTAssertNil(client.errorMessage, "No error message should be set on successful busy retry and analysis")
+
+        let methods = recorder.methods
+        let operationalMethods = methods.filter { $0 == "analyze_audio" || $0 == "recover_worker" }
+        XCTAssertEqual(operationalMethods, ["analyze_audio", "analyze_audio"], "Must only send analyze_audio methods; zero recover_worker")
+        XCTAssertEqual(methods.filter { $0 == "recover_worker" }.count, 0, "Zero recover_worker calls allowed on busy")
+    }
+
+    func testAnalyzeAudioOnBusyExceedingCeilingThrowsBusyWithoutRecoverWorker() async throws {
+        let recorder = MethodRecorder()
+        let client = pipeClient(onMethod: { recorder.record($0) })
+        let failedExpectation = expectation(description: "analyzeAudio throws busy when ceiling is exceeded")
+
+        Task {
+            do {
+                _ = try await client.analyzeAudio(
+                    url: URL(fileURLWithPath: "/tmp/nonexistent-large-file.wav"),
+                    busyTimeoutSeconds: 0.05,
+                    busyPollIntervalNanoseconds: 10_000_000
+                )
+                XCTFail("analyzeAudio should have thrown .busy")
+            } catch BackendClientError.busy {
+                failedExpectation.fulfill()
+            } catch {
+                XCTFail("Expected BackendClientError.busy, got \(error)")
+            }
+        }
+
+        // 1. Initial analyze_audio request
+        guard await waitForRequests(1, client: client) else {
+            return XCTFail("Initial analyze_audio request not registered")
+        }
+        let initialID = try XCTUnwrap(client.pendingRequests.keys.first)
+
+        // Backend responds with busy
+        client.parseMessage("""
+        {"type":"error","id":"\(initialID)","code":"busy","error":"Backend is busy with another job"}
+        """)
+
+        // Loop responding with busy until ceiling reached
+        let deadline = Date().addingTimeInterval(1.0)
+        while Date() < deadline {
+            if await waitForRequests(1, client: client, timeout: 0.1) {
+                if let reqID = client.pendingRequests.keys.first {
+                    client.parseMessage("""
+                    {"type":"error","id":"\(reqID)","code":"busy","error":"Backend is busy with another job"}
+                    """)
+                }
+            }
+        }
+
+        await fulfillment(of: [failedExpectation], timeout: 2.0)
+        let methods = recorder.methods
+        XCTAssertEqual(methods.filter { $0 == "analyze_audio" }.count >= 2, true, "analyzeAudio must have retried at least once before the ceiling")
+        XCTAssertEqual(methods.filter { $0 == "recover_worker" }.count, 0, "Zero recover_worker calls allowed on busy")
+    }
+
     func testSeparateOnBusyExceedingCeilingThrowsBusyWithoutRecoverWorker() async throws {
         let recorder = MethodRecorder()
         let client = pipeClient(onMethod: { recorder.record($0) })

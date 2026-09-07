@@ -394,7 +394,11 @@ final class BackendClient: ObservableObject {
         return try decodeObject(ModelCache.self, from: result)
     }
 
-    func analyzeAudio(url: URL) async throws -> AudioAnalysis {
+    func analyzeAudio(
+        url: URL,
+        busyTimeoutSeconds: Double = 60.0,
+        busyPollIntervalNanoseconds: UInt64 = 200_000_000
+    ) async throws -> AudioAnalysis {
         if LocalAudioAnalyzer.canAnalyzeLocally(url) {
             do {
                 let analysis = try await Task.detached(priority: .userInitiated) {
@@ -407,7 +411,7 @@ final class BackendClient: ObservableObject {
             }
         }
 
-        let requestID = nextRequestID()
+        var activeRequestID = nextRequestID()
         let params: [String: Any] = [
             "path": url.path,
             "waveformPoints": AudioPreviewAnalysisResolution.waveformPoints,
@@ -419,16 +423,51 @@ final class BackendClient: ObservableObject {
 
         let progress = AudioPreviewProgress(path: url.path)
         previewProgress = progress
-        analysisProgressSinks[requestID] = { [weak self] message in
+        analysisProgressSinks[activeRequestID] = { [weak self] message in
             self?.applyAnalysisProgress(message)
         }
         defer {
-            analysisProgressSinks.removeValue(forKey: requestID)
+            analysisProgressSinks.removeValue(forKey: activeRequestID)
             previewProgress?.phase = .complete
             previewProgress?.isSpectrogramLoading = false
         }
 
-        let result = try await sendRequest(method: "analyze_audio", params: params, requestID: requestID)
+        var result: [String: Any]
+        do {
+            result = try await sendRequest(method: "analyze_audio", params: params, requestID: activeRequestID)
+        } catch BackendClientError.busy {
+            if isCancelling || Task.isCancelled {
+                throw BackendClientError.cancelled
+            }
+            let start = Date()
+            while true {
+                if Date().timeIntervalSince(start) >= busyTimeoutSeconds {
+                    throw BackendClientError.busy
+                }
+                do {
+                    try await Task.sleep(nanoseconds: busyPollIntervalNanoseconds)
+                } catch {
+                    throw BackendClientError.cancelled
+                }
+                if isCancelling || Task.isCancelled {
+                    throw BackendClientError.cancelled
+                }
+                analysisProgressSinks.removeValue(forKey: activeRequestID)
+                let retryRequestID = nextRequestID()
+                activeRequestID = retryRequestID
+                analysisProgressSinks[retryRequestID] = { [weak self] message in
+                    self?.applyAnalysisProgress(message)
+                }
+                do {
+                    result = try await sendRequest(method: "analyze_audio", params: params, requestID: retryRequestID)
+                    break
+                } catch BackendClientError.busy {
+                    continue
+                } catch is CancellationError {
+                    throw BackendClientError.cancelled
+                }
+            }
+        }
         var analysis = try decodeObject(AudioAnalysis.self, from: result)
         if let payloadPath = analysis.binaryPayloadPath {
             let payload = try AudioAnalysis.readKsbin(at: URL(fileURLWithPath: payloadPath))

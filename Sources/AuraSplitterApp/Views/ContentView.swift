@@ -640,6 +640,12 @@ struct ContentView: View {
                 preview.analysisError = nil
                 preview.isAnalyzing = false
             }
+        } catch BackendClientError.busy {
+            guard let currentIndex = sources.firstIndex(where: { $0.id == id }) else { return }
+            sources[currentIndex].isAnalyzing = false
+            if preview.selection == .source(id) {
+                preview.isAnalyzing = false
+            }
         } catch {
             guard let currentIndex = sources.firstIndex(where: { $0.id == id }) else { return }
             sources[currentIndex].analysisError = error.localizedDescription
@@ -710,6 +716,10 @@ struct ContentView: View {
             guard preview.selection == selection else { return }
             preview.analysis = analysis
             preview.analysisError = nil
+            preview.isAnalyzing = false
+        } catch BackendClientError.busy {
+            preview.resultCache.remove(path)
+            guard preview.selection == selection else { return }
             preview.isAnalyzing = false
         } catch {
             if !FileManager.default.fileExists(atPath: path) {
@@ -848,8 +858,8 @@ struct ContentView: View {
 
     private func prewarmResultPreviews(for stems: [StemFile]) {
         guard preview.isPaneEnabled else { return }
-        for stem in stems {
-            Task {
+        Task {
+            for stem in stems {
                 await analyzeResultStem(path: stem.path)
             }
         }

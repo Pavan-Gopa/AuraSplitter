@@ -42,6 +42,10 @@ struct AudioPreviewAnalysisCache: Equatable {
     }
 
     mutating func storeError(_ message: String, for path: String) {
+        if message.localizedCaseInsensitiveContains("busy") {
+            analyzingPaths.remove(path)
+            return
+        }
         errorsByPath[path] = message
         analysesByPath.removeValue(forKey: path)
         analyzingPaths.remove(path)
