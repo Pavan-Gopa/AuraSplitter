@@ -1,13 +1,15 @@
 import Foundation
 import Network
 
-enum BackendClientError: Error, LocalizedError {
+enum BackendClientError: Error, LocalizedError, Equatable {
     case notRunning
     case launchFailed(String)
     case invalidResponse(String)
     case backend(String)
     case timeout
     case cancelled
+    case needsRecovery
+    case busy
 
     var errorDescription: String? {
         switch self {
@@ -23,6 +25,10 @@ enum BackendClientError: Error, LocalizedError {
             return "Backend startup timed out."
         case .cancelled:
             return "Operation cancelled."
+        case .needsRecovery:
+            return "Worker recovery required."
+        case .busy:
+            return "Backend is busy."
         }
     }
 }
@@ -75,6 +81,7 @@ final class BackendClient: ObservableObject {
     private var connectionGeneration = 0
     private var activeRequestID: String?
     var cancelledRequestIDs = Set<String>()
+    private var activeRecoveryTask: Task<[String: Any], Error>?
 
     var isBusy: Bool {
         isProcessing || isCancelling || isPerformingBackendLifecycle
@@ -543,6 +550,22 @@ final class BackendClient: ObservableObject {
         return estimate
     }
 
+    private func sendSeparateRequest(params: [String: Any], requestID: String) async throws -> [String: Any] {
+        activeRequestID = requestID
+        defer {
+            if activeRequestID == requestID {
+                activeRequestID = nil
+            }
+        }
+        return try await withTaskCancellationHandler {
+            try await sendRequest(method: "separate", params: params, requestID: requestID)
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                await self?.cancelCurrentOperation()
+            }
+        }
+    }
+
     func separate(
         inputURL: URL,
         outputDirectory: URL,
@@ -560,6 +583,26 @@ final class BackendClient: ObservableObject {
         statusLine = "Starting separation"
         defer {
             isProcessing = false
+        }
+
+        if isCancelling || Task.isCancelled {
+            throw BackendClientError.cancelled
+        }
+
+        if activeRecoveryTask != nil {
+            currentStage = "Recovering worker"
+            statusLine = "Restarting worker…"
+            do {
+                _ = try await recoverWorker(updateStage: true)
+            } catch is CancellationError {
+                currentStage = "Cancelled"
+                statusLine = "Cancelled by user"
+                throw BackendClientError.cancelled
+            }
+        }
+
+        if isCancelling || Task.isCancelled {
+            throw BackendClientError.cancelled
         }
 
         let isDirty = processPreset?.isDirty(settings: settings) ?? true
@@ -589,26 +632,46 @@ final class BackendClient: ObservableObject {
             params["chunkDuration"] = chunkDuration
         }
 
-        let requestID = nextRequestID()
-        activeRequestID = requestID
-        defer {
-            if activeRequestID == requestID {
-                activeRequestID = nil
-            }
-        }
+        let initialRequestID = nextRequestID()
         let result: [String: Any]
         do {
-            result = try await withTaskCancellationHandler {
-                try await sendRequest(method: "separate", params: params, requestID: requestID)
-            } onCancel: {
-                Task { @MainActor [weak self] in
-                    await self?.cancelCurrentOperation()
-                }
-            }
+            result = try await sendSeparateRequest(params: params, requestID: initialRequestID)
         } catch BackendClientError.cancelled {
             currentStage = "Cancelled"
             statusLine = "Cancelled by user"
             throw BackendClientError.cancelled
+        } catch BackendClientError.needsRecovery, BackendClientError.busy {
+            if isCancelling || Task.isCancelled {
+                currentStage = "Cancelled"
+                statusLine = "Cancelled by user"
+                throw BackendClientError.cancelled
+            }
+            currentStage = "Recovering worker"
+            statusLine = "Restarting worker…"
+            do {
+                _ = try await recoverWorker(updateStage: true)
+            } catch is CancellationError {
+                currentStage = "Cancelled"
+                statusLine = "Cancelled by user"
+                throw BackendClientError.cancelled
+            }
+            if isCancelling || Task.isCancelled {
+                currentStage = "Cancelled"
+                statusLine = "Cancelled by user"
+                throw BackendClientError.cancelled
+            }
+            let retryRequestID = nextRequestID()
+            do {
+                result = try await sendSeparateRequest(params: params, requestID: retryRequestID)
+            } catch BackendClientError.cancelled {
+                currentStage = "Cancelled"
+                statusLine = "Cancelled by user"
+                throw BackendClientError.cancelled
+            } catch is CancellationError {
+                currentStage = "Cancelled"
+                statusLine = "Cancelled by user"
+                throw BackendClientError.cancelled
+            }
         }
         let summary = try decodeObject(SeparationSummary.self, from: result)
         progress = 1
@@ -690,6 +753,11 @@ final class BackendClient: ObservableObject {
             currentStage = "Cancelled"
             statusLine = "Cancelled by user"
             isCancelling = false
+
+            Task { [weak self] in
+                guard let self else { return }
+                _ = try? await self.recoverWorker()
+            }
             return
         }
 
@@ -713,6 +781,73 @@ final class BackendClient: ObservableObject {
             Task { [weak self] in
                 guard let self else { return }
                 try? await self.ensureTCPBackendRunning(paths: paths, port: port, forceRelaunch: true)
+            }
+        }
+    }
+
+    @discardableResult
+    func recoverWorker(
+        timeoutSeconds: Double = 40.0,
+        pollIntervalNanoseconds: UInt64 = 200_000_000,
+        updateStage: Bool = false
+    ) async throws -> [String: Any] {
+        if let existing = activeRecoveryTask {
+            return try await withTaskCancellationHandler {
+                try await existing.value
+            } onCancel: {
+                existing.cancel()
+            }
+        }
+        let task = Task { @MainActor [weak self] () -> [String: Any] in
+            guard let self else { throw BackendClientError.notRunning }
+            defer { self.activeRecoveryTask = nil }
+            return try await self.performWorkerRecovery(
+                timeoutSeconds: timeoutSeconds,
+                pollIntervalNanoseconds: pollIntervalNanoseconds,
+                updateStage: updateStage
+            )
+        }
+        activeRecoveryTask = task
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func performWorkerRecovery(
+        timeoutSeconds: Double,
+        pollIntervalNanoseconds: UInt64,
+        updateStage: Bool
+    ) async throws -> [String: Any] {
+        let start = Date()
+        while true {
+            if isCancelling || Task.isCancelled {
+                throw BackendClientError.cancelled
+            }
+            do {
+                if updateStage {
+                    currentStage = "Recovering worker"
+                    statusLine = "Restarting worker…"
+                }
+                let resp = try await sendRequest(method: "recover_worker", params: [:])
+                if let gen = resp["workerGeneration"] as? Int {
+                    workerGeneration = gen
+                }
+                if let state = resp["workerState"] as? String {
+                    workerState = state
+                }
+                isReady = true
+                if updateStage {
+                    currentStage = "Ready"
+                    statusLine = "Backend ready."
+                }
+                return resp
+            } catch BackendClientError.busy {
+                if Date().timeIntervalSince(start) >= timeoutSeconds {
+                    throw BackendClientError.timeout
+                }
+                try await Task.sleep(nanoseconds: pollIntervalNanoseconds)
             }
         }
     }
@@ -1071,10 +1206,10 @@ final class BackendClient: ObservableObject {
         requestID: String?,
         cancelledRequestIDs: Set<String>
     ) -> Bool {
-        if code == "cancelled" {
+        if code == "cancelled" || code == "needs_recovery" {
             return true
         }
-        if let code, code != "cancelled" {
+        if let code, code != "cancelled" && code != "needs_recovery" {
             return false
         }
         if let requestID, cancelledRequestIDs.contains(requestID) {
@@ -1151,7 +1286,7 @@ final class BackendClient: ObservableObject {
             let backendError = (message["error"] as? String) ?? "Unknown backend error"
             let code = message["code"] as? String
             let cleanupConfirmed = message["cleanupConfirmed"] as? Bool
-            if cleanupConfirmed == false {
+            if cleanupConfirmed == false && code != "busy" {
                 isReady = false
                 currentStage = "Backend unavailable"
                 statusLine = "Backend unavailable: cleanup unconfirmed"
@@ -1171,6 +1306,10 @@ final class BackendClient: ObservableObject {
                     continuation.resume(throwing: BackendClientError.cancelled)
                 } else if code == "timeout" {
                     continuation.resume(throwing: BackendClientError.timeout)
+                } else if code == "needs_recovery" {
+                    continuation.resume(throwing: BackendClientError.needsRecovery)
+                } else if code == "busy" {
+                    continuation.resume(throwing: BackendClientError.busy)
                 } else {
                     continuation.resume(throwing: BackendClientError.backend(backendError))
                 }

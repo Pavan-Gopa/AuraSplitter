@@ -12,6 +12,15 @@ final class BackendClientCancelTests: XCTestCase {
         XCTAssertNil(client.errorMessage, "post-ACK terminal with code=cancelled must not set errorMessage")
     }
 
+    func testNeedsRecoveryCodeDoesNotSetErrorMessage() {
+        let client = BackendClient()
+        let payload = """
+        {"type":"error","code":"needs_recovery","error":"Backend requires explicit worker recovery before new jobs can be admitted"}
+        """
+        client.parseMessage(payload)
+        XCTAssertNil(client.errorMessage, "error with code=needs_recovery must not set errorMessage")
+    }
+
     func testPostAckTerminalWithCancelledCodeAndRequestIDDoesNotSetErrorMessageAndPrunesSet() {
         let client = BackendClient()
         let requestID = "req-cancel-123"
@@ -75,16 +84,18 @@ final class BackendClientCancelTests: XCTestCase {
     }
 
     func testSuppressionPredicateMatrix() {
-        // code == "cancelled" always suppresses
+        // code == "cancelled" or "needs_recovery" always suppresses
         XCTAssertTrue(BackendClient.shouldSuppressErrorMessage(code: "cancelled", requestID: nil, cancelledRequestIDs: []))
         XCTAssertTrue(BackendClient.shouldSuppressErrorMessage(code: "cancelled", requestID: "r1", cancelledRequestIDs: ["r1"]))
         XCTAssertTrue(BackendClient.shouldSuppressErrorMessage(code: "cancelled", requestID: "r2", cancelledRequestIDs: []))
+        XCTAssertTrue(BackendClient.shouldSuppressErrorMessage(code: "needs_recovery", requestID: nil, cancelledRequestIDs: []))
+        XCTAssertTrue(BackendClient.shouldSuppressErrorMessage(code: "needs_recovery", requestID: "r1", cancelledRequestIDs: ["r1"]))
+        XCTAssertTrue(BackendClient.shouldSuppressErrorMessage(code: "needs_recovery", requestID: "r2", cancelledRequestIDs: []))
 
-        // code != "cancelled" (genuine error codes) never suppress
+        // code != "cancelled" && code != "needs_recovery" (genuine error codes) never suppress
         XCTAssertFalse(BackendClient.shouldSuppressErrorMessage(code: "worker_error", requestID: "r1", cancelledRequestIDs: ["r1"]))
         XCTAssertFalse(BackendClient.shouldSuppressErrorMessage(code: "timeout", requestID: "r1", cancelledRequestIDs: ["r1"]))
         XCTAssertFalse(BackendClient.shouldSuppressErrorMessage(code: "preflight_failed", requestID: "r1", cancelledRequestIDs: ["r1"]))
-
         // code == nil suppresses only when requestID is in cancelledRequestIDs
         XCTAssertTrue(BackendClient.shouldSuppressErrorMessage(code: nil, requestID: "r1", cancelledRequestIDs: ["r1"]))
         XCTAssertFalse(BackendClient.shouldSuppressErrorMessage(code: nil, requestID: "r2", cancelledRequestIDs: ["r1"]))
