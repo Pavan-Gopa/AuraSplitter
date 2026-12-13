@@ -218,22 +218,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
             showApp()
+            if mainWindow != nil {
+                return false
+            }
         }
         return true
     }
 
     @objc func windowDidBecomeKey(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
+        let isSettings = window.identifier?.rawValue.localizedCaseInsensitiveContains("settings") ?? false
+        let isMainTitle = window.title == "AuraSplitter" || window.title == "KirtanSplitter"
         // Capture reference to main window and make AppDelegate the delegate to intercept close
-        if window.title == "AuraSplitter" || window.title == "KirtanSplitter" {
-            self.mainWindow = window
-            window.delegate = self
+        if isMainTitle || (window.sheetParent == nil && window.canBecomeMain && !isSettings) {
+            if self.mainWindow == nil || isMainTitle {
+                self.mainWindow = window
+                window.delegate = self
+            }
         }
     }
 }
 
 extension AppDelegate: NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        AudioPreviewPlayer.stopAll()
         sender.orderOut(nil) // Hide the window
         return false // Prevent destruction
     }

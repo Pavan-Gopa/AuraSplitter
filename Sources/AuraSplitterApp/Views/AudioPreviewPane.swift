@@ -11,6 +11,7 @@ struct AudioPreviewPane: View {
     @Binding var isFullscreen: Bool
     @State private var viewport = AudioPreviewViewport()
     @Binding var layerSettings: AudioPreviewLayerSettings
+    var isShortcutActive: Bool = true
     @State private var previousPath: String? = nil
 
     var body: some View {
@@ -58,7 +59,7 @@ struct AudioPreviewPane: View {
                     .frame(width: 30, height: 30)
             }
             .buttonStyle(.borderless)
-            .keyboardShortcut(.space, modifiers: [])
+            .keyboardShortcut(isShortcutActive ? KeyboardShortcut(.space, modifiers: []) : nil)
             .disabled(!canPlay)
             .help(isPlayingCurrentSource ? "Pause source preview" : "Play source preview")
 
@@ -164,7 +165,7 @@ struct AudioPreviewPane: View {
                     onMiddleDrag: { deltaX, size in
                         pan(deltaX: deltaX, in: size)
                     },
-                    onSpacebar: togglePlayback
+                    onSpacebar: nil
                 )
                 .allowsHitTesting(analysis != nil)
 
@@ -661,7 +662,7 @@ struct AudioPreviewInteractionView: NSViewRepresentable {
     let onSeek: (CGPoint, CGSize) -> Void
     let onScroll: (CGFloat, CGPoint, CGSize) -> Void
     let onMiddleDrag: (CGFloat, CGSize) -> Void
-    let onSpacebar: () -> Void
+    var onSpacebar: (() -> Void)? = nil
     /// When false, left-click is ignored (zone editor handles it) but scroll / middle / Space still work.
     var handlesLeftMouse: Bool = true
 
@@ -752,8 +753,8 @@ final class AudioPreviewInteractionNSView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 49 {
-            onSpacebar?()
+        if event.keyCode == 49, let onSpacebar {
+            onSpacebar()
             return
         }
         super.keyDown(with: event)

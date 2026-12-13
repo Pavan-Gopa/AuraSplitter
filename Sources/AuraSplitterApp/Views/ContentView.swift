@@ -97,6 +97,11 @@ struct ContentView: View {
                     analyzeLoadedSources()
                 }
             }
+            .onChange(of: isShowingAutomation) { showing in
+                if showing {
+                    AudioPreviewPlayer.stopAll()
+                }
+            }
             .onAppear {
                 UpdateService.shared.isBusyProvider = { [weak backend] in backend?.isBusy ?? false }
                 UpdateService.shared.unsavedWorkProvider = { [self] in
@@ -229,7 +234,8 @@ struct ContentView: View {
             previewProgress: backend.previewProgress,
             player: audioPreviewPlayer,
             isFullscreen: $preview.isFullscreen,
-            layerSettings: $preview.layerSettings
+            layerSettings: $preview.layerSettings,
+            isShortcutActive: !isShowingComparison && !isShowingAutomation
         )
     }
 
