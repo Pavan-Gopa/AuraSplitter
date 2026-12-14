@@ -37,3 +37,37 @@ enum KSTheme {
     static let radiusMD: CGFloat = 10
     static let radiusLG: CGFloat = 14
 }
+
+/// Custom prominent button style with explicit high-contrast label foreground.
+/// Avoids macOS 26/27 SDK `.borderedProminent` + `.tint(.orange)` rendering blank labels.
+struct ProminentActionButtonStyle: ButtonStyle {
+    var tint: Color = KSTheme.accent
+    var verticalPadding: CGFloat = 7
+    var horizontalPadding: CGFloat = 14
+    var cornerRadius: CGFloat = 7
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(Color.white.opacity(isEnabled ? 1.0 : 0.55))
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(backgroundColor(isPressed: configuration.isPressed))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.white.opacity(isEnabled ? 0.16 : 0.06), lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .scaleEffect(configuration.isPressed && isEnabled ? 0.98 : 1.0)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
+    }
+
+    private func backgroundColor(isPressed: Bool) -> Color {
+        if !isEnabled { return tint.opacity(0.35) }
+        return isPressed ? tint.opacity(0.82) : tint
+    }
+}

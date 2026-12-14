@@ -60,9 +60,14 @@ struct WorkspaceWidgetRailView: View {
                         Label("Automation", systemImage: "gearshape.2.fill")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(KSTheme.accent)
-                    .controlSize(.large)
+                    .buttonStyle(
+                        ProminentActionButtonStyle(
+                            tint: KSTheme.accent,
+                            verticalPadding: 7,
+                            horizontalPadding: 10,
+                            cornerRadius: 8
+                        )
+                    )
                     .disabled(backend.isBusy)
                     .help("Batch cut regions, multi-model stems, export Ready MIX")
                 }

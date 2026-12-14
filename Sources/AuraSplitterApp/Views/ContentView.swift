@@ -1061,9 +1061,14 @@ private struct AppHeaderView: View {
                 Label(presentation.primaryTitle, systemImage: presentation.primarySystemImage)
                     .frame(width: 112)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(presentation.isDestructive ? .red : .orange)
-            .controlSize(.large)
+            .buttonStyle(
+                ProminentActionButtonStyle(
+                    tint: presentation.isDestructive ? .red : .orange,
+                    verticalPadding: 8,
+                    horizontalPadding: 10,
+                    cornerRadius: 8
+                )
+            )
             .disabled(presentation.isPrimaryDisabled(hasSelectedSources: hasSelectedSources))
             .help(primaryActionHelp)
 

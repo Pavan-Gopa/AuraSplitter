@@ -201,8 +201,7 @@ struct AutomationWizardView: View {
                     Button("Add Step") {
                         store.addMatrixStep()
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(KSTheme.accent.opacity(0.85))
+                    .buttonStyle(ProminentActionButtonStyle(tint: KSTheme.accent.opacity(0.9), verticalPadding: 6, horizontalPadding: 14))
                     .help("Step 1 stems become Step 2 sources as Name(Stem). Max 2 steps.")
                 }
             }
@@ -227,8 +226,7 @@ struct AutomationWizardView: View {
                         store.runProgress = AutomationRunProgress()
                         store.stepError = nil
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(KSTheme.accent)
+                    .buttonStyle(ProminentActionButtonStyle(tint: KSTheme.accent, verticalPadding: 6, horizontalPadding: 14))
                     .help("Reveal created files in Finder")
                 }
             } else {
@@ -238,14 +236,12 @@ struct AutomationWizardView: View {
                     Button("Process") {
                         store.startProcess(backend: backend, processPresetStore: processPresetStore)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(KSTheme.accent)
+                    .buttonStyle(ProminentActionButtonStyle(tint: KSTheme.accent, verticalPadding: 6, horizontalPadding: 14))
                     .disabled(store.validationMessage(for: .matrix) != nil || !backend.isReady)
                     .help(backend.isReady ? "Run cut → separate → Ready MIX" : "Backend not ready")
                 } else {
                     Button("Next") { store.goNext() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(KSTheme.accent)
+                        .buttonStyle(ProminentActionButtonStyle(tint: KSTheme.accent, verticalPadding: 6, horizontalPadding: 14))
                         .disabled(!store.canGoNext)
                 }
             }
