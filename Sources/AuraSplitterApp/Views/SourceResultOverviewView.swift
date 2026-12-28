@@ -11,9 +11,11 @@ struct SourceResultOverviewView: View {
     let previewSourceAction: (BatchSourceItem) -> Void
     let previewStemAction: (StemFile) -> Void
     let deleteStemAction: (StemFile) -> Void
+    let restoreStemAction: (StemFile, String) -> Void
     @Binding var selectedStemPaths: Set<String>
     let closeSourceAction: (BatchSourceItem) -> Void
     let compareAction: () -> Void
+    let auditionAction: (URL?) -> Void
     @Binding var isDropTargeted: Bool
     var droppedURLsAction: (([URL]) -> Void)? = nil
 
@@ -30,7 +32,15 @@ struct SourceResultOverviewView: View {
 
     private var sourceColumn: some View {
         VStack(alignment: .leading, spacing: 12) {
-            columnHeader(title: "Source", systemImage: "waveform", detail: "\(selectedSourceCount)/\(sources.count) selected")
+            HStack {
+                columnHeader(title: "Source", systemImage: "waveform", detail: "\(selectedSourceCount)/\(sources.count) selected")
+                Button("A/B · 30 s") {
+                    auditionAction((sources.first { previewSelection == .source($0.id) }
+                        ?? sources.first { $0.isSelectedForProcessing } ?? sources.first)?.url)
+                }
+                .disabled(sources.isEmpty || backend.isBusy)
+                .help("Test two models on a short excerpt from the highlighted source.")
+            }
 
             if sources.isEmpty {
                 emptyColumnText("Drop files or choose a folder.")
@@ -48,6 +58,10 @@ struct SourceResultOverviewView: View {
                                 previewAction: { previewSourceAction(source) },
                                 closeAction: { closeSourceAction(source) }
                             )
+                            .contextMenu {
+                                Button("Compare two models · 30 s") { auditionAction(source.url) }
+                                    .disabled(backend.isBusy)
+                            }
                             Divider()
                         }
                     }
@@ -109,7 +123,12 @@ struct SourceResultOverviewView: View {
 
     private var resultColumn: some View {
         VStack(alignment: .leading, spacing: 12) {
-            columnHeader(title: "Result", systemImage: "square.stack.3d.up", detail: resultDetail)
+            HStack {
+                columnHeader(title: "Result", systemImage: "square.stack.3d.up", detail: resultDetail)
+                Button("Mix · 30 s") { auditionAction(nil) }
+                    .disabled(selectedStemPaths.count < 2 || backend.isBusy)
+                    .help("Select two or more stems to loop, mute and solo them together.")
+            }
 
             if resultGroups.isEmpty {
                 emptyColumnText(backend.isProcessing ? backend.currentStage : "Separated stems will appear here.")
@@ -123,6 +142,7 @@ struct SourceResultOverviewView: View {
                                 previewSelection: previewSelection,
                                 previewStemAction: previewStemAction,
                                 deleteStemAction: deleteStemAction,
+                                restoreStemAction: restoreStemAction,
                                 selectedStemPaths: $selectedStemPaths,
                                 compareAction: compareAction
                             )
@@ -142,7 +162,7 @@ struct SourceResultOverviewView: View {
     private var resultDetail: String {
         let fileCount = resultGroups.reduce(0) { $0 + $1.files.count }
         if resultGroups.isEmpty {
-            return backend.models.isEmpty ? "Loading model catalog" : "\(backend.models.count) MLX models"
+            return backend.models.isEmpty ? "Loading model catalog" : "\(backend.models.count) models"
         }
         return "\(resultGroups.count) sources · \(fileCount) stems"
     }
@@ -291,6 +311,7 @@ private struct ResultGroupView: View {
     let previewSelection: AudioPreviewSelection
     let previewStemAction: (StemFile) -> Void
     let deleteStemAction: (StemFile) -> Void
+    let restoreStemAction: (StemFile, String) -> Void
     @Binding var selectedStemPaths: Set<String>
     let compareAction: () -> Void
 
@@ -324,7 +345,8 @@ private struct ResultGroupView: View {
                         selectedStemPaths: $selectedStemPaths,
                         compareAction: compareAction,
                         previewAction: { previewStemAction(stem) },
-                        deleteAction: { deleteStemAction(stem) }
+                        deleteAction: { deleteStemAction(stem) },
+                        restoreAction: { restoreStemAction(stem, $0) }
                     )
                 }
             }
@@ -341,6 +363,7 @@ private struct ResultStemRow: View {
     let compareAction: () -> Void
     let previewAction: () -> Void
     let deleteAction: () -> Void
+    let restoreAction: (String) -> Void
     @State private var showingInfo = false
     @State private var infoStem: StemFile
 
@@ -351,7 +374,8 @@ private struct ResultStemRow: View {
         selectedStemPaths: Binding<Set<String>>,
         compareAction: @escaping () -> Void,
         previewAction: @escaping () -> Void,
-        deleteAction: @escaping () -> Void
+        deleteAction: @escaping () -> Void,
+        restoreAction: @escaping (String) -> Void
     ) {
         self.stem = stem
         self.sourceName = sourceName
@@ -360,6 +384,7 @@ private struct ResultStemRow: View {
         self.compareAction = compareAction
         self.previewAction = previewAction
         self.deleteAction = deleteAction
+        self.restoreAction = restoreAction
         _infoStem = State(initialValue: stem)
     }
 
@@ -417,6 +442,13 @@ private struct ResultStemRow: View {
         .padding(.vertical, 8)
         .background(isActive ? Color.orange.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: KSTheme.radiusSM))
         .contextMenu {
+            Menu("Restore a copy with Apollo") {
+                Button("Vocal Enhancer v2") { restoreAction("apollo_v2") }
+                Button("Universal") { restoreAction("apollo_universal") }
+                Button("MP3 Restoration") { restoreAction("apollo_mp3") }
+                Button("Vocal Enhancer v1") { restoreAction("apollo_v1") }
+            }
+            Divider()
             if selectedStemPaths.count >= 2 {
                 Button(action: compareAction) {
                     Label("Compare Selected (\(selectedStemPaths.count))", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")

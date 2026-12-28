@@ -100,7 +100,7 @@ struct ResultsPaneView: View {
 
     private var summaryText: String {
         guard let summary else {
-            return backend.models.isEmpty ? "Loading model catalog" : "\(backend.models.count) MLX models available"
+            return backend.models.isEmpty ? "Loading model catalog" : "\(backend.models.count) models available"
         }
         return "\(summary.files.count) files · \(summary.model) · \(FileHelpers.formattedDurationWithRawSeconds(summary.elapsedSeconds))"
     }

@@ -5,6 +5,7 @@ struct ProcessSettingsSnapshot: Codable, Equatable {
     var speedMode: String
     var chunkDuration: Double
     var mdxcSegmentSize: Int
+    var quality: QualitySettings
     var mdxcOverlap: Int
     var mdxcBatchSize: Int
     var mdxcOverrideModelSegmentSize: Bool
@@ -16,6 +17,7 @@ struct ProcessSettingsSnapshot: Codable, Equatable {
         speedMode = settings.speedMode
         chunkDuration = settings.chunkDuration
         mdxcSegmentSize = settings.mdxcSegmentSize
+        quality = settings.effectiveQuality
         mdxcOverlap = settings.mdxcOverlap
         mdxcBatchSize = settings.mdxcBatchSize
         mdxcOverrideModelSegmentSize = settings.mdxcOverrideModelSegmentSize
@@ -30,6 +32,7 @@ struct ProcessSettingsSnapshot: Codable, Equatable {
         settings.speedMode = speedMode
         settings.chunkDuration = chunkDuration
         settings.mdxcSegmentSize = mdxcSegmentSize
+        settings.quality = quality
         settings.mdxcOverlap = mdxcOverlap
         settings.mdxcBatchSize = mdxcBatchSize
         settings.mdxcOverrideModelSegmentSize = mdxcOverrideModelSegmentSize
@@ -44,7 +47,7 @@ struct ProcessSettingsSnapshot: Codable, Equatable {
     // Custom Codable so pre-K1 custom presets (saved without performanceFlags)
     // still decode instead of being dropped on load.
     private enum CodingKeys: String, CodingKey {
-        case outputFormat, speedMode, chunkDuration, mdxcSegmentSize, mdxcOverlap
+        case quality, outputFormat, speedMode, chunkDuration, mdxcSegmentSize, mdxcOverlap
         case mdxcBatchSize, mdxcOverrideModelSegmentSize, saveConvertedSafetensors, performanceFlags
     }
 
@@ -54,6 +57,7 @@ struct ProcessSettingsSnapshot: Codable, Equatable {
         speedMode = try c.decode(String.self, forKey: .speedMode)
         chunkDuration = try c.decode(Double.self, forKey: .chunkDuration)
         mdxcSegmentSize = try c.decode(Int.self, forKey: .mdxcSegmentSize)
+        quality = try c.decodeIfPresent(QualitySettings.self, forKey: .quality) ?? .legacy
         mdxcOverlap = try c.decode(Int.self, forKey: .mdxcOverlap)
         mdxcBatchSize = try c.decode(Int.self, forKey: .mdxcBatchSize)
         mdxcOverrideModelSegmentSize = try c.decode(Bool.self, forKey: .mdxcOverrideModelSegmentSize)
@@ -67,6 +71,7 @@ struct ProcessSettingsSnapshot: Codable, Equatable {
         try c.encode(speedMode, forKey: .speedMode)
         try c.encode(chunkDuration, forKey: .chunkDuration)
         try c.encode(mdxcSegmentSize, forKey: .mdxcSegmentSize)
+        try c.encode(quality, forKey: .quality)
         try c.encode(mdxcOverlap, forKey: .mdxcOverlap)
         try c.encode(mdxcBatchSize, forKey: .mdxcBatchSize)
         try c.encode(mdxcOverrideModelSegmentSize, forKey: .mdxcOverrideModelSegmentSize)

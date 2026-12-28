@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var selectedModelIDs: Set<String> = ["kirtan_pro"]
     @State private var selectedStemPaths: Set<String> = []
     @State private var isShowingComparison = false
+    @State private var audition: AuditionSelection?
     @State private var selectedProcessPresetID = ProcessSettingsPreset.defaultPresetID
     @State private var resultGroups: [BatchResultGroup] = []
     @State private var isDropTargeted = false
@@ -70,7 +71,7 @@ struct ContentView: View {
                         SettingsDrawerView(
                             backend: backend,
                             processPresetStore: processPresetStore,
-                            settings: $settings,
+                            settings: drawerSettings,
                             selectedProcessPresetID: processPresetIDBinding,
                             selectedSection: $settingsDrawerSection,
                             applyProcessPresetAction: applyProcessPreset,
@@ -109,7 +110,7 @@ struct ContentView: View {
                 }
             }
             .onAppear {
-                UpdateService.shared.isBusyProvider = { [weak backend] in backend?.isBusy ?? false }
+                UpdateService.shared.isBusyProvider = { [weak backend = self.backend] in backend?.isBusy ?? false }
                 UpdateService.shared.unsavedWorkProvider = { [self] in
                     unsavedWorkReasons()
                 }
@@ -139,6 +140,9 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 1220, minHeight: 700)
+        .sheet(item: $audition) { item in
+            AuditionView(selection: item, settings: settings, backend: backend)
+        }
         .sheet(isPresented: $isShowingAutomation) {
             AutomationWizardView(
                 backend: backend,
@@ -251,7 +255,7 @@ struct ContentView: View {
             player: audioPreviewPlayer,
             isFullscreen: $preview.isFullscreen,
             layerSettings: $preview.layerSettings,
-            isShortcutActive: !isShowingComparison && !isShowingAutomation
+            isShortcutActive: !isShowingComparison && !isShowingAutomation && audition == nil
         )
     }
 
@@ -284,9 +288,13 @@ struct ContentView: View {
                 previewSourceAction: previewSource,
                 previewStemAction: previewStem,
                 deleteStemAction: deleteStem,
+                restoreStemAction: restoreStem,
                 selectedStemPaths: $selectedStemPaths,
                 closeSourceAction: closeSource,
                 compareAction: { isShowingComparison = true },
+                auditionAction: { url in
+                    audition = AuditionSelection(source: url, stems: url == nil ? selectedStemsToCompare : [])
+                },
                 isDropTargeted: $isDropTargeted,
                 droppedURLsAction: handleDroppedURLs
             )
@@ -315,6 +323,20 @@ struct ContentView: View {
         withAnimation(.easeInOut(duration: 0.18)) {
             isSettingsSidebarOpen = false
         }
+    }
+
+    private var drawerSettings: Binding<SeparationSettings> {
+        Binding(
+            get: { settings },
+            set: { next in
+                let modelChanged = settings.presetID != next.presetID
+                settings = next
+                if modelChanged {
+                    selectedModelIDs = [next.presetID]
+                    modelPresetIDBinding.wrappedValue = next.presetID
+                }
+            }
+        )
     }
 
     private var modelPresetIDBinding: Binding<String> {
@@ -363,12 +385,14 @@ struct ContentView: View {
         return [
             source.url.path,
             durationKey,
+            source.presetID,
             settings.presetID,
             selectedModelIDs.sorted().joined(separator: ","),
             settings.modelOverride ?? "",
             selectedProcessPresetID,
             "\(settings.mdxcSegmentSize)",
             "\(settings.mdxcOverlap)",
+            String(describing: settings.effectiveQuality),
             "\(settings.mdxcBatchSize)",
             "\(settings.chunkDuration)",
             settings.speedMode,
@@ -470,7 +494,9 @@ struct ContentView: View {
             return
         }
 
-        let modelsToEstimate = selectedModelIDs.isEmpty ? [settings.presetID] : Array(selectedModelIDs)
+        let modelsToEstimate = usesPerSourcePresets
+            ? [source.presetID]
+            : (selectedModelIDs.isEmpty ? [settings.presetID] : Array(selectedModelIDs))
 
         do {
             var totalEstimate: RenderEstimate? = nil
@@ -776,6 +802,30 @@ struct ContentView: View {
             preview.analysis = nil
             preview.analysisError = error.localizedDescription
             preview.isAnalyzing = false
+        }
+    }
+
+    private func restoreStem(_ stem: StemFile, preset: String) {
+        guard !backend.isBusy, batchProcessingTask == nil,
+              let group = resultGroups.first(where: { $0.files.contains(stem) }) else { return }
+        let input = URL(fileURLWithPath: stem.path)
+        var config = settings
+        config.modelOverride = nil
+        config.presetID = preset
+        batchProcessingTask = Task { @MainActor in
+            defer { batchProcessingTask = nil }
+            do {
+                let result = try await backend.separate(
+                    inputURL: input, outputDirectory: input.deletingLastPathComponent(),
+                    settings: config, processPreset: selectedProcessPreset)
+                upsertResultGroup(sourceURL: group.sourceURL, summary: result)
+                prewarmResultPreviews(for: result.files)
+                selectedStemPaths = Set([stem.path] + result.files.map(\.path))
+            } catch BackendClientError.cancelled {
+                return
+            } catch {
+                if !Task.isCancelled { backend.errorMessage = error.localizedDescription }
+            }
         }
     }
 

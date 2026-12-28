@@ -98,7 +98,7 @@ final class AutomationProcessRunner {
 
         let presetLabel = processPreset?.title ?? store.job.processPresetID
         let settingsHint =
-            "\(presetLabel) · seg \(settings.mdxcSegmentSize) · ov \(settings.mdxcOverlap) · batch \(settings.mdxcBatchSize) · \(settings.speedMode)"
+            "\(presetLabel) · seg \(settings.mdxcSegmentSize) · ov \(settings.effectiveQuality.overlapLabel(settings.mdxcOverlap)) · batch \(settings.mdxcBatchSize) · \(settings.speedMode)"
         store.runProgress = AutomationRunProgress(
             phase: .running,
             completedUnits: 0,

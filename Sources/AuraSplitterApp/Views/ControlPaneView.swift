@@ -315,55 +315,49 @@ struct ControlPaneView: View {
                 .help("FLAC compression level (0-12, default 5).")
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Chunk")
-                    Spacer()
-                    Text(chunkDurationLabel(settings.chunkDuration))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+            let runner = backend.presets.first { $0.id == settings.presetID }?.qualityRunner
+            QualityControls(settings: $settings, runner: runner)
+                .disabled(backend.isBusy)
+            if runner == nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Chunk")
+                        Spacer()
+                        Text(chunkDurationLabel(settings.chunkDuration))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    // 0 = off; up to 10 minutes for long multitracks / fewer chunk boundaries.
+                    Slider(value: $settings.chunkDuration, in: 0...600, step: 15)
+                        .disabled(backend.isBusy)
+                        .help("Chunk length in seconds (0 = off). Up to 10 minutes.")
                 }
-                // 0 = off; up to 10 minutes for long multitracks / fewer chunk boundaries.
-                Slider(value: $settings.chunkDuration, in: 0...600, step: 15)
-                    .disabled(backend.isBusy)
-                    .help("Chunk length in seconds (0 = off). Up to 10 minutes.")
-            }
 
-            Stepper(value: $settings.mdxcSegmentSize, in: 64...4096, step: 64) {
-                HStack {
-                    Text("Segment Size")
-                    Spacer()
-                    Text("\(settings.mdxcSegmentSize)")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                Stepper(value: $settings.mdxcSegmentSize, in: 64...4096, step: 64) {
+                    HStack {
+                        Text("Segment Size")
+                        Spacer()
+                        Text("\(settings.mdxcSegmentSize)")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 }
-            }
-            .disabled(backend.isBusy)
-            .help("MDXC/RoFormer segment size passed to mlx-audio-separator.")
+                .disabled(backend.isBusy)
+                .help("MDXC/RoFormer segment size passed to mlx-audio-separator.")
 
-            Stepper(value: $settings.mdxcOverlap, in: 1...16, step: 1) {
-                HStack {
-                    Text("Overlap")
-                    Spacer()
-                    Text("\(settings.mdxcOverlap)")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                Stepper(value: $settings.mdxcBatchSize, in: 1...4, step: 1) {
+                    HStack {
+                        Text("Batch")
+                        Spacer()
+                        Text("\(settings.mdxcBatchSize)")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 }
-            }
-            .disabled(backend.isBusy)
+                .disabled(backend.isBusy)
 
-            Stepper(value: $settings.mdxcBatchSize, in: 1...4, step: 1) {
-                HStack {
-                    Text("Batch")
-                    Spacer()
-                    Text("\(settings.mdxcBatchSize)")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
+                advancedDisclosure
             }
-            .disabled(backend.isBusy)
-
-            advancedDisclosure
         }
     }
 

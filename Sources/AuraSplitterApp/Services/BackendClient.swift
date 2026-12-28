@@ -568,6 +568,7 @@ final class BackendClient: ObservableObject {
             "processPresetTitle": presetTitle,
             "mdxcSegmentSize": settings.mdxcSegmentSize,
             "mdxcOverlap": settings.mdxcOverlap,
+            "quality": settings.effectiveQuality.parameters,
             "mdxcBatchSize": settings.mdxcBatchSize,
             "chunkDuration": settings.chunkDuration,
             "speedMode": settings.speedMode,
@@ -610,6 +611,7 @@ final class BackendClient: ObservableObject {
         outputDirectory: URL,
         settings: SeparationSettings,
         processPreset: ProcessSettingsPreset?,
+        audition: Bool = false,
         busyTimeoutSeconds: Double = 15.0,
         busyPollIntervalNanoseconds: UInt64 = 200_000_000
     ) async throws -> SeparationSummary {
@@ -659,6 +661,7 @@ final class BackendClient: ObservableObject {
             "speedMode": settings.speedMode,
             "mdxcSegmentSize": settings.mdxcSegmentSize,
             "mdxcOverlap": settings.mdxcOverlap,
+            "quality": settings.effectiveQuality.parameters,
             "mdxcBatchSize": settings.mdxcBatchSize,
             "mdxcOverrideModelSegmentSize": settings.effectiveMDXCOverrideModelSegmentSize,
             "saveConvertedSafetensors": settings.saveConvertedSafetensors,
@@ -758,12 +761,13 @@ final class BackendClient: ObservableObject {
         currentStage = "Complete"
         let report = LastRunReport(summary: summary)
         statusLine = "Done · \(report.statusLineSummary)"
-        lastSummary = summary
+        if !audition { lastSummary = summary }
         if let cache = summary.modelCache {
             modelCache = cache
         } else {
             modelCache = try? await fetchModelCache()
         }
+        if audition { return summary }
         presets = (try? await listPresets()) ?? presets
         _ = try? await fetchRenderEstimate(
             inputURL: inputURL,

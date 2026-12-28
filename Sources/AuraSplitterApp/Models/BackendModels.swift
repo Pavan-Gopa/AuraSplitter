@@ -7,6 +7,7 @@ struct SeparationPreset: Identifiable, Hashable, Codable {
     let summary: String
     let expectedStems: [String]
     var usageCount: Int? = nil
+    var qualityRunner: String? = nil
 
     var normalizedUsageCount: Int {
         max(0, usageCount ?? 0)
@@ -244,6 +245,7 @@ struct StemRunInfo: Codable, Hashable {
     var chunkLabel: String?
     var segmentSize: Int?
     var overlap: Int?
+    var overlapLabel: String?
     var batchSize: Int?
     var overrideModelSegment: Bool?
     var speedMode: String?
@@ -281,7 +283,7 @@ struct StemRunInfo: Codable, Hashable {
             rows.append(("segment", "\(segmentSize)"))
         }
         if let overlap {
-            rows.append(("overlap", "\(overlap)"))
+            rows.append(("overlap", overlapLabel ?? "\(overlap)"))
         }
         if let batchSize {
             rows.append(("batch", "\(batchSize)"))
@@ -334,6 +336,7 @@ struct StemRunInfo: Codable, Hashable {
             chunkLabel: stats?.chunkLabel,
             segmentSize: stats?.segmentSize ?? summary.settings?.mdxcSegmentSize,
             overlap: stats?.overlap ?? summary.settings?.mdxcOverlap,
+            overlapLabel: stats?.overlapLabel,
             batchSize: stats?.batchSize ?? summary.settings?.mdxcBatchSize,
             overrideModelSegment: stats?.overrideModelSegment ?? summary.settings?.mdxcOverrideModelSegmentSize,
             speedMode: stats?.speedMode ?? summary.settings?.speedMode,
@@ -360,6 +363,13 @@ struct SeparationSettings: Equatable, Codable {
     var chunkDuration: Double = 30
     var mdxcSegmentSize: Int = defaultMDXCSegmentSize
     var mdxcOverlap: Int = 8
+    var quality: QualitySettings? = QualitySettings()
+
+    var effectiveQuality: QualitySettings {
+        get { quality ?? .legacy }
+        set { quality = newValue }
+    }
+
     var mdxcBatchSize: Int = 1
     var mdxcOverrideModelSegmentSize = false
     var saveConvertedSafetensors = true
@@ -405,6 +415,7 @@ struct PostRunStats: Codable, Equatable {
     let estimatedChunks: Int?
     let segmentSize: Int?
     let overlap: Int?
+    var overlapLabel: String? = nil
     let batchSize: Int?
     let batchExplicit: Bool?
     let overrideModelSegment: Bool?
@@ -462,7 +473,7 @@ struct LastRunReport {
                 rows.append(("segment", "\(segment)"))
             }
             if let overlap = stats.overlap {
-                rows.append(("overlap", "\(overlap)"))
+                rows.append(("overlap", stats.overlapLabel ?? "\(overlap)"))
             }
             if let batch = stats.batchSize {
                 let tag = stats.batchExplicit == true ? "" : " (heuristic)"

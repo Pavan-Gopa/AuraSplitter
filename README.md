@@ -52,7 +52,7 @@
 
 ## Why Aura Splitter
 
-Most AI separators either run in the cloud on someone else's GPU or crawl through CPU-bound pipelines. **Aura Splitter is a native macOS app built around one idea: every heavy operation runs on the M-series GPU via MLX/Metal** — spectrograms, model forward passes, all of it.
+Aura Splitter processes audio locally on Apple Silicon. The engine uses MLX on Metal and PyTorch on MPS for supported neural networks. Audio decoding, resampling and file export run locally too.
 
 It was forged on the hardest material a separator can face: hours of raw live recordings — crowd bleed, room reverb, blown-out phone mics. If it handles those, it handles yours.
 
@@ -65,7 +65,7 @@ It was forged on the hardest material a separator can face: hours of raw live re
 
 ### Separation engine
 
-- MLX/Metal inference through `mlx-audio-separator` — no PyTorch, no ONNX Runtime at inference time.
+- MLX/Metal inference through `mlx-audio-separator`, plus selected networks from [UVR 6.0.3](https://github.com/Anjok07/ultimatevocalremovergui/releases/tag/v6.0.3).
 - Presets from quick karaoke splits to a full 6-stem breakdown (`Aura Pro`).
 - Two-pass pipelines: clean vocals first, then re-separate what remains (lead/back, drums, SFX).
 - Post-processing chains: vocal dereverb and denoise passes run automatically after the split.
@@ -95,14 +95,30 @@ A three-step flow that builds complex processing chains visually:
 | `Aura Instrument Clean` | MDX23C | instrumental cleanup |
 | `Aura Drum Classic` | DrumSep | drums / no-drums |
 | Model Pack V1 | MVSep Mega & friends | 53-stem singles: lead/back vocals, drums, sitar, piano |
+| Aura Vocal Ensemble | HyperACE v2, Leap Xe, Deux | Vocals and instrumental |
+| SubRoformer 48 | Base, Perceptual | Vocals, bass, drums and other |
+| GiantAILab | Three-stem karaoke | Lead, backing and instrumental |
+| XLANCE | Nine checkpoints | Percussion, drums, orchestra, vocals, keys or bass and a residual |
+| Aura Focus | Seven Mega single-target models | Percussion, flute, keys, accordion, organ, bells or tambourine |
+| Aura Vocal Dereverb 22 / Room Mono | Anvuew | Dry signal and room |
+| Apollo | Vocal Enhancer v1/v2, Universal, MP3 Restoration | Restored copy |
+| DeFormer S / M | Experimental 12-stem split | Includes sitar, guitars, wind, strings and pitched percussion |
+| SpatialFormer / MedleyVox | Center / Wide v4 or two singers | Stereo center and width, or two mono voices |
 
-Public checkpoints are fetched once on first use and cached locally under `~/Library/Application Support/AuraSplitter/models`.
+### Local quality tools in 1.3
+
+- **A/B · 30 s** tests two models on a chosen excerpt. The loop includes the original. Click a track for exclusive solo, or combine tracks with S, mute with M and adjust relative levels. Closing the sheet discards temporary audio. **Mix · 30 s** opens the same player for selected results.
+- **Process Settings** offers model overlap, a manual divisor (4× gives 75% overlap), and the previous MDXC step in seconds. Saved custom settings from earlier versions keep their step. Fixed-window networks use their own default in Legacy mode. Separate L/R is for independent signals on stereo channels.
+- **Aura Vocal Ensemble** defaults to equal weights for HyperACE v2 and Leap Xe. Set a weight to zero to drop a member. Median uses all three. Minimum picks the quietest complex bin and may suppress detail.
+- Choose **Apollo** to set the restored percentage and optional low-pass cutoff for its input. Right-click a stem to restore a separate copy using those settings. Compare by ear before committing to regenerated detail.
+- New checkpoints download on demand to `~/AI_LOCAL_MODELS/Sound/AuraSplitter` by default. Interrupted downloads can resume if the server supports byte ranges. Size and SHA-256 are checked before loading. Missing weights require internet. The new models use local processing and the original export sample rate.
+- The build fetches a pinned source archive via `script/setup_networks.py`. The corresponding LICENSE and [third-party notices](https://github.com/Anjok07/ultimatevocalremovergui/blob/v6.0.3/THIRD_PARTY_NOTICES.md) are copied to the embedded Python package. Each checkpoint has its own terms. Check the model details before commercial use or redistribution. Some models have noncommercial or unspecified terms.
 
 ## Install
 
 1. Grab the latest DMG: [github.com/Pavan-Gopa/AuraSplitter/releases/latest](https://github.com/Pavan-Gopa/AuraSplitter/releases/latest)
 2. Open it and drag **AuraSplitter.app** to Applications.
-3. Launch. On first preset use the app downloads the model checkpoint it needs (~100–400 MB) and gets out of your way.
+3. Launch. On first preset use the app downloads the model checkpoint it needs (up to 1.3 GB per new checkpoint) and gets out of your way.
 
 <details>
 <summary>Build from source</summary>
