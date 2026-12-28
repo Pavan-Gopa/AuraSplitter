@@ -130,16 +130,18 @@ def test_rewriter_fixes_codesigned_mlx_audio_io_extension():
     if bundled is None or not (bundled / "mlx_audio_io").is_dir():
         pytest.skip("signed app bundle is not present")
 
-    original_wheel_hash = "feVd2lZX8yKfsydErQSpv579tizZCeMV26qqbvous0w"
+    metadata_dirs = list(bundled.glob("mlx_audio_io-*.dist-info"))
+    assert len(metadata_dirs) == 1, "Expected one installed mlx_audio_io distribution"
+    metadata = metadata_dirs[0]
+    native_rel = "mlx_audio_io/_core.cpython-311-darwin.so"
+    original = (bundled / native_rel).read_bytes()
+    original_wheel_hash = _sha256_record(original)
 
     with tempfile.TemporaryDirectory() as tmp:
         dest = Path(tmp) / "site-packages"
         dest.mkdir()
         shutil.copytree(bundled / "mlx_audio_io", dest / "mlx_audio_io")
-        shutil.copytree(
-            bundled / "mlx_audio_io-1.3.11.dist-info",
-            dest / "mlx_audio_io-1.3.11.dist-info",
-        )
+        shutil.copytree(metadata, dest / metadata.name)
 
         # Sign the copied extension like the release pipeline does, then
         # rewind its RECORD entry to the pre-codesign wheel hash.
@@ -148,12 +150,11 @@ def test_rewriter_fixes_codesigned_mlx_audio_io_extension():
             check=True,
             capture_output=True,
         )
-        record_path = dest / "mlx_audio_io-1.3.11.dist-info" / "RECORD"
-        native_rel = "mlx_audio_io/_core.cpython-311-darwin.so"
+        record_path = dest / metadata.name / "RECORD"
         lines = []
         for line in record_path.read_text(encoding="utf-8").splitlines():
             if line.startswith(native_rel + ","):
-                lines.append(f"{native_rel},sha256={original_wheel_hash},501760")
+                lines.append(f"{native_rel},sha256={original_wheel_hash},{len(original)}")
             else:
                 lines.append(line)
         record_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
