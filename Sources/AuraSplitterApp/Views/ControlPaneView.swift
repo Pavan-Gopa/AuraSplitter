@@ -7,6 +7,7 @@ struct ControlPaneView: View {
     @ObservedObject var menuVisibility = MenuVisibilityStore.shared
     @Binding var settings: SeparationSettings
     @Binding var selectedProcessPresetID: String
+    var selectedModelIDs: Set<String> = []
 
     let applyProcessPresetAction: (String) -> Void
 
@@ -14,6 +15,8 @@ struct ControlPaneView: View {
     @State private var advancedExpanded = false
     @State private var isModelPickerOpen = false
     @State private var isProcessPresetPickerOpen = false
+    @State private var modelSearchText = ""
+    @State private var modelCategoryFilter = "All"
 
     private let outputFormats = ["WAV", "FLAC"]
     private let speedModes = ["latency_safe_v3", "latency_safe", "default"]
@@ -135,28 +138,61 @@ struct ControlPaneView: View {
             .disabled(backend.presets.isEmpty || backend.isBusy)
             .accessibilityLabel("Model")
             .popover(isPresented: $isModelPickerOpen, arrowEdge: .bottom) {
-                visibilityPickerPopover(
-                    title: "Models",
-                    help: "Eye = show in header. Click name to select (only visible). Fix applies when menu closes."
-                ) {
-                    ForEach(backend.presets) { preset in
-                        let headerVisible = menuVisibility.isModelVisible(preset.id)
-                        visibilityPickerRow(
-                            title: preset.title,
-                            isSelected: settings.presetID == preset.id,
-                            isVisibleInHeader: headerVisible,
-                            onToggleEye: {
-                                // Only toggle visibility — do not jump selection mid-edit.
-                                menuVisibility.toggleModelVisibility(preset.id)
-                            },
-                            onSelect: {
-                                guard menuVisibility.isModelVisible(preset.id) else { return }
-                                settings.presetID = preset.id
-                                isModelPickerOpen = false
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Models")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text("Eye = show in header & Matrix. Click name to select.")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    TextField("Search models…", text: $modelSearchText)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(["All", "Vocals", "Multi-Stem", "Instruments", "Cleanup", "Restore", "Spatial"], id: \.self) { cat in
+                                Button(cat) { modelCategoryFilter = cat }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                    .tint(modelCategoryFilter == cat ? .orange : .secondary)
                             }
-                        )
+                        }
                     }
+                    Divider()
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            let query = modelSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            let filtered = backend.presets.filter { preset in
+                                let catOk = modelCategoryFilter == "All" || preset.effectiveCategory == modelCategoryFilter
+                                let qOk = query.isEmpty
+                                    || preset.title.lowercased().contains(query)
+                                    || preset.summary.lowercased().contains(query)
+                                    || preset.expectedStems.joined(separator: " ").lowercased().contains(query)
+                                return catOk && qOk
+                            }
+                            ForEach(filtered) { preset in
+                                let headerVisible = menuVisibility.isModelVisible(preset.id)
+                                visibilityPickerRow(
+                                    title: preset.title,
+                                    badge: preset.licenseBadge,
+                                    isSelected: settings.presetID == preset.id,
+                                    isVisibleInHeader: headerVisible,
+                                    onToggleEye: {
+                                        menuVisibility.toggleModelVisibility(preset.id)
+                                    },
+                                    onSelect: {
+                                        guard menuVisibility.isModelVisible(preset.id) else { return }
+                                        settings.presetID = preset.id
+                                        isModelPickerOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 360)
                 }
+                .padding(12)
+                .frame(width: 310)
             }
             .onChange(of: isModelPickerOpen) { isOpen in
                 if !isOpen {
@@ -219,6 +255,7 @@ struct ControlPaneView: View {
 
     private func visibilityPickerRow(
         title: String,
+        badge: String? = nil,
         isSelected: Bool,
         isVisibleInHeader: Bool,
         onToggleEye: @escaping () -> Void,
@@ -241,6 +278,17 @@ struct ControlPaneView: View {
                         .foregroundStyle(isVisibleInHeader ? (isSelected ? .primary : .secondary) : .tertiary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
+                    if let badge, !badge.isEmpty {
+                        Text(badge)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(badge.contains("NC") ? .orange : .secondary)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(
+                                (badge.contains("NC") ? Color.orange.opacity(0.14) : Color.secondary.opacity(0.12)),
+                                in: Capsule()
+                            )
+                    }
                     if isSelected {
                         Image(systemName: "checkmark")
                             .font(.caption.weight(.semibold))
@@ -316,9 +364,13 @@ struct ControlPaneView: View {
             }
 
             let runner = backend.presets.first { $0.id == settings.presetID }?.qualityRunner
+            let activeIDs = selectedModelIDs.isEmpty ? [settings.presetID] : Array(selectedModelIDs)
+            let includesStandardMDXC = activeIDs.contains { id in
+                backend.presets.first(where: { $0.id == id })?.qualityRunner == nil
+            }
             QualityControls(settings: $settings, runner: runner)
                 .disabled(backend.isBusy)
-            if runner == nil {
+            if runner == nil || includesStandardMDXC {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("Chunk")

@@ -94,6 +94,11 @@
     "size": 1574,
     "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_tambourine_mvsep_config.yaml"
   },
+  "checkpoint_denoiser.pt": {
+    "sha256": "f3e76d4abb73a75c9248b1d4f355372508837776cd7675b165c1319e4390c351",
+    "size": 290491831,
+    "url": "https://github.com/eloimoliner/bwe_historical_recordings/releases/download/v0.0-alpha/checkpoint_denoiser"
+  },
   "deformer_m.pt": {
     "sha256": "71e7349625f591af13ecfb2a6dee3411f80609be7066bb278826ef0952d6f7ae",
     "size": 610106807,
@@ -129,6 +134,16 @@
     "size": 980353445,
     "url": "https://huggingface.co/gilliaan/CenterWide-Models/resolve/f6a0b7a3ff71c307f9f7eff382a725fe1312c9dd/BandSplitSpatialFormer/gilliaan_bsspatialroformer_centerwide_v4.ckpt"
   },
+  "model_scnet_ep_54_sdr_9.8051.ckpt": {
+    "sha256": "fd889cc1d97619ccac59280ecc859c190cd3cc1b1557fbe3a19b1610bb67e410",
+    "size": 216189106,
+    "url": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.13/model_scnet_ep_54_sdr_9.8051.ckpt"
+  },
+  "scnet_masked_choirsep_exp.ckpt": {
+    "sha256": "1f4982b7e6facf41a81fbf00244cd20597fbbe2939b24731fcfe417651b62a5c",
+    "size": 42522921,
+    "url": "https://huggingface.co/noblebarkrr/mvsepless_resources/resolve/main/scnet_masked/scnet_masked_choirsep_exp.ckpt"
+  },
   "subroformer_base_4stem.ckpt": {
     "sha256": "c75764944269195db7ff435bfddc3472f569a454ad7e0d0b1f0537983944d228",
     "size": 414655864,
@@ -138,6 +153,26 @@
     "sha256": "7b3a681353a343dd5248bc7cc9dff4bd99b0b1cff37ff2fe534ce01c0c63c9d8",
     "size": 414656000,
     "url": "https://huggingface.co/archimickey/SubRoformer/resolve/main/checkpoints/subroformer_base_4stem_1400000_ema_perceptual_finetuned_200000.safetensors"
+  },
+  "universr-audio.bin": {
+    "sha256": "eb99f98943cc32fa82226c2da14b32b5d890416070af4946acbce442b30dc20b",
+    "size": 229072395,
+    "url": "https://huggingface.co/woongzip1/universr-audio/resolve/1c3294844285af851b6ffa56cbde4e43cd41fc2b/pytorch_model.bin"
+  },
+  "universr-audio.yaml": {
+    "sha256": "2e035dacc833368319f9d5ba1a34e5efd343faf749008d433e309f3c65f4dac9",
+    "size": 533,
+    "url": "https://huggingface.co/woongzip1/universr-audio/resolve/1c3294844285af851b6ffa56cbde4e43cd41fc2b/config.yaml"
+  },
+  "universr-speech.bin": {
+    "sha256": "d29130a1c1558dbacaa89c0555bb34dd353c2e2c3a76e91eff876aa13166bc9b",
+    "size": 229072395,
+    "url": "https://huggingface.co/woongzip1/universr-speech/resolve/225fa7cfea2c802d047c598826226befc21376dc/pytorch_model.bin"
+  },
+  "universr-speech.yaml": {
+    "sha256": "2e035dacc833368319f9d5ba1a34e5efd343faf749008d433e309f3c65f4dac9",
+    "size": 533,
+    "url": "https://huggingface.co/woongzip1/universr-speech/resolve/225fa7cfea2c802d047c598826226befc21376dc/config.yaml"
   },
   "vocals_238.json": {
     "sha256": "4abba1d50f79c6ddf9e86e2f32f356a13520f0db0c1c9c9e0271773467d5f5af",

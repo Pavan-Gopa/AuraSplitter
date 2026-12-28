@@ -32,7 +32,11 @@ struct ProcessSettingsSnapshot: Codable, Equatable {
         settings.speedMode = speedMode
         settings.chunkDuration = chunkDuration
         settings.mdxcSegmentSize = mdxcSegmentSize
-        settings.quality = quality
+        // Built-in speed presets update overlap/channel processing without clobbering
+        // model-specific knobs (Apollo wet/cutoff, UniverSR bandwidth, Ensemble weights).
+        settings.quality = isBuiltIn
+            ? settings.effectiveQuality.applyingGlobalProcessing(from: quality)
+            : quality
         settings.mdxcOverlap = mdxcOverlap
         settings.mdxcBatchSize = mdxcBatchSize
         settings.mdxcOverrideModelSegmentSize = mdxcOverrideModelSegmentSize
@@ -130,7 +134,8 @@ struct ProcessSettingsPreset: Identifiable, Codable, Equatable {
     private static var fastSettings: SeparationSettings {
         var settings = SeparationSettings()
         settings.mdxcSegmentSize = 512
-        settings.mdxcOverlap = 8
+        settings.quality = QualitySettings(overlap: "factor")
+        settings.mdxcOverlap = 2
         settings.mdxcBatchSize = 1
         settings.mdxcOverrideModelSegmentSize = true
         settings.speedMode = "latency_safe_v3"
@@ -140,7 +145,8 @@ struct ProcessSettingsPreset: Identifiable, Codable, Equatable {
     private static var heavySettings: SeparationSettings {
         var settings = SeparationSettings()
         settings.mdxcSegmentSize = 1024
-        settings.mdxcOverlap = 10
+        settings.quality = QualitySettings(overlap: "factor")
+        settings.mdxcOverlap = 4
         settings.mdxcBatchSize = 2
         settings.mdxcOverrideModelSegmentSize = true
         settings.speedMode = "latency_safe_v3"
@@ -150,7 +156,8 @@ struct ProcessSettingsPreset: Identifiable, Codable, Equatable {
     private static var maxSettings: SeparationSettings {
         var settings = SeparationSettings()
         settings.mdxcSegmentSize = 2048
-        settings.mdxcOverlap = 12
+        settings.quality = QualitySettings(overlap: "factor")
+        settings.mdxcOverlap = 6
         settings.mdxcBatchSize = 1
         settings.mdxcOverrideModelSegmentSize = true
         settings.speedMode = "latency_safe_v3"
@@ -160,7 +167,8 @@ struct ProcessSettingsPreset: Identifiable, Codable, Equatable {
     private static var extremeSettings: SeparationSettings {
         var settings = SeparationSettings()
         settings.mdxcSegmentSize = 4096
-        settings.mdxcOverlap = 12
+        settings.quality = QualitySettings(overlap: "factor")
+        settings.mdxcOverlap = 8
         settings.mdxcBatchSize = 1
         settings.mdxcOverrideModelSegmentSize = true
         settings.speedMode = "latency_safe_v3"
@@ -173,6 +181,9 @@ struct ProcessSettingsPreset: Identifiable, Codable, Equatable {
         if isBuiltIn {
             var current = ProcessSettingsSnapshot(settings: settings)
             current.outputFormat = snapshot.outputFormat
+            // Model-specific quality settings (Apollo wet/cutoff, UniverSR bandwidth, Ensemble weights)
+            // do not make a global speed preset "Custom".
+            current.quality = snapshot.quality.applyingGlobalProcessing(from: current.quality)
             return current != snapshot
         }
         return ProcessSettingsSnapshot(settings: settings) != snapshot

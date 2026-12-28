@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var selectedModelIDs: Set<String> = ["kirtan_pro"]
     @State private var selectedStemPaths: Set<String> = []
     @State private var isShowingComparison = false
+    @State private var isShowingManualEnsemble = false
     @State private var audition: AuditionSelection?
     @State private var selectedProcessPresetID = ProcessSettingsPreset.defaultPresetID
     @State private var resultGroups: [BatchResultGroup] = []
@@ -73,6 +74,7 @@ struct ContentView: View {
                             processPresetStore: processPresetStore,
                             settings: drawerSettings,
                             selectedProcessPresetID: processPresetIDBinding,
+                            selectedModelIDs: selectedModelIDs,
                             selectedSection: $settingsDrawerSection,
                             applyProcessPresetAction: applyProcessPreset,
                             closeAction: closeSettingsSidebar
@@ -142,6 +144,30 @@ struct ContentView: View {
         .frame(minWidth: 1220, minHeight: 700)
         .sheet(item: $audition) { item in
             AuditionView(selection: item, settings: settings, backend: backend)
+        }
+        .sheet(isPresented: $isShowingManualEnsemble) {
+            ManualEnsembleView(
+                stems: selectedStemsToCompare,
+                outputFormat: settings.outputFormat,
+                flacCompressionLevel: settings.flacCompressionLevel,
+                backend: backend
+            ) { summary in
+                let anchorSourceURL: URL = {
+                    if let firstStem = selectedStemsToCompare.first,
+                       let group = resultGroups.first(where: { $0.files.contains(where: { $0.path == firstStem.path }) }) {
+                        return group.sourceURL
+                    }
+                    if let firstSource = sources.first?.url {
+                        return firstSource
+                    }
+                    return URL(fileURLWithPath: summary.files.first?.path ?? "")
+                }()
+                upsertResultGroup(sourceURL: anchorSourceURL, summary: summary)
+                prewarmResultPreviews(for: summary.files)
+                if !summary.files.isEmpty {
+                    selectedStemPaths = Set(summary.files.map(\.path))
+                }
+            }
         }
         .sheet(isPresented: $isShowingAutomation) {
             AutomationWizardView(
@@ -255,7 +281,7 @@ struct ContentView: View {
             player: audioPreviewPlayer,
             isFullscreen: $preview.isFullscreen,
             layerSettings: $preview.layerSettings,
-            isShortcutActive: !isShowingComparison && !isShowingAutomation && audition == nil
+            isShortcutActive: !isShowingComparison && !isShowingAutomation && !isShowingManualEnsemble && audition == nil
         )
     }
 
@@ -295,6 +321,7 @@ struct ContentView: View {
                 auditionAction: { url in
                     audition = AuditionSelection(source: url, stems: url == nil ? selectedStemsToCompare : [])
                 },
+                ensembleAction: { isShowingManualEnsemble = true },
                 isDropTargeted: $isDropTargeted,
                 droppedURLsAction: handleDroppedURLs
             )
@@ -672,12 +699,13 @@ struct ContentView: View {
         guard let index = sources.firstIndex(where: { $0.id == id }) else { return }
         let url = sources[index].url
 
-        // K8: disk-cached preview fast path (skips the backend round-trip
+        // K8: disk-cached preview fast path off MainActor (skips the backend round-trip
         // when the source file is unchanged since last analysis).
-        if let cached = PreviewAnalysisDiskCache.shared.load(path: url.path) {
-            sources[index].analysis = cached
-            sources[index].analysisError = nil
-            sources[index].isAnalyzing = false
+        if let cached = await PreviewAnalysisDiskCache.shared.loadAsync(path: url.path) {
+            guard let currentIndex = sources.firstIndex(where: { $0.id == id }) else { return }
+            sources[currentIndex].analysis = cached
+            sources[currentIndex].analysisError = nil
+            sources[currentIndex].isAnalyzing = false
             if preview.selection == .source(id) {
                 preview.analysis = cached
                 preview.analysisError = nil
@@ -686,8 +714,9 @@ struct ContentView: View {
             return
         }
 
-        sources[index].isAnalyzing = true
-        sources[index].analysisError = nil
+        guard let liveIndex = sources.firstIndex(where: { $0.id == id }) else { return }
+        sources[liveIndex].isAnalyzing = true
+        sources[liveIndex].analysisError = nil
         if preview.selection == .source(id) {
             preview.isAnalyzing = true
             preview.analysisError = nil
@@ -699,7 +728,7 @@ struct ContentView: View {
             sources[currentIndex].analysis = analysis
             sources[currentIndex].analysisError = nil
             sources[currentIndex].isAnalyzing = false
-            PreviewAnalysisDiskCache.shared.store(analysis)
+            Task { await PreviewAnalysisDiskCache.shared.storeAsync(analysis) }
             if preview.selection == .source(id) {
                 preview.analysis = analysis
                 preview.analysisError = nil
@@ -1354,7 +1383,7 @@ struct UpdatePillButton: View {
     }
 }
 
-    private struct ModelPresetDropdown: View {
+private struct ModelPresetDropdown: View {
     @Binding var selection: String
     @Binding var selectedIDs: Set<String>
     @Binding var isPresented: Bool
@@ -1366,6 +1395,20 @@ struct UpdatePillButton: View {
     let menuVisibility: MenuVisibilityStore
 
     @State private var ratingFilter: Int = 0
+    @State private var searchText: String = ""
+    @State private var categoryFilter: String = "All"
+    @State private var onlyCached: Bool = false
+
+    private static let categoryOrder = ["All", "Vocals", "Multi-Stem", "Instruments", "Cleanup", "Restore", "Spatial"]
+
+    private var availableCategories: [String] {
+        let present = Set(presets.map(\.effectiveCategory))
+        return Self.categoryOrder.filter { $0 == "All" || present.contains($0) }
+    }
+
+    private var isFilterActive: Bool {
+        ratingFilter != 0 || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || categoryFilter != "All" || onlyCached
+    }
 
     var body: some View {
         Button {
@@ -1408,48 +1451,144 @@ struct UpdatePillButton: View {
         .disabled(isDisabled)
         .help(selectedState.helpText)
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Text("Filter:")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Picker("", selection: $ratingFilter) {
-                        Text("All").tag(0)
-                        Text("★★★").tag(3)
-                        Text("★★+").tag(2)
-                        Text("★+").tag(1)
+            let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let filteredPresets = presets.filter { preset in
+                let rating = modelRatings[preset.id] ?? 0
+                let ratingOk: Bool = {
+                    switch ratingFilter {
+                    case 3: return rating == 3
+                    case 2: return rating >= 2
+                    case 1: return rating >= 1
+                    default: return true
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                }()
+                let visible = menuVisibility.isModelVisible(preset.id)
+                    || selectedIDs.contains(preset.id)
+                    || preset.id == selection
+                let categoryOk = categoryFilter == "All" || preset.effectiveCategory == categoryFilter
+                let state = ModelPresetMenuState(preset: preset, models: models, modelCache: modelCache)
+                let cachedOk = !onlyCached || state.isLocal
+                let searchOk: Bool = {
+                    guard !trimmedQuery.isEmpty else { return true }
+                    if preset.title.lowercased().contains(trimmedQuery) { return true }
+                    if preset.summary.lowercased().contains(trimmedQuery) { return true }
+                    if preset.modelFilename.lowercased().contains(trimmedQuery) { return true }
+                    if (preset.architecture ?? "").lowercased().contains(trimmedQuery) { return true }
+                    if preset.effectiveCategory.lowercased().contains(trimmedQuery) { return true }
+                    if preset.expectedStems.contains(where: { $0.lowercased().contains(trimmedQuery) }) { return true }
+                    return false
+                }()
+                return ratingOk && visible && categoryOk && cachedOk && searchOk
+            }
+
+            VStack(spacing: 0) {
+                VStack(spacing: 7) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("Search models, stems, architectures…", text: $searchText)
+                            .textFieldStyle(.plain)
+                            .font(.callout)
+                        if !searchText.isEmpty {
+                            Button {
+                                searchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            ForEach(availableCategories, id: \.self) { category in
+                                let active = categoryFilter == category
+                                Button {
+                                    categoryFilter = category
+                                } label: {
+                                    Text(category)
+                                        .font(.caption2.weight(active ? .semibold : .medium))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3.5)
+                                        .background(
+                                            active ? Color.orange.opacity(0.20) : Color.secondary.opacity(0.09),
+                                            in: Capsule()
+                                        )
+                                        .foregroundStyle(active ? Color.orange : Color.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Picker("", selection: $ratingFilter) {
+                            Text("All").tag(0)
+                            Text("★★★").tag(3)
+                            Text("★★+").tag(2)
+                            Text("★+").tag(1)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+
+                        Button {
+                            onlyCached.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(onlyCached ? Color.green : Color.secondary.opacity(0.45))
+                                    .frame(width: 6, height: 6)
+                                Text("Cached")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                onlyCached ? Color.green.opacity(0.16) : Color.secondary.opacity(0.09),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(onlyCached ? Color.green : Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Show only models already downloaded locally")
+                    }
+
+                    if isFilterActive {
+                        HStack {
+                            Text("\(filteredPresets.count) of \(presets.count) models")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Reset") {
+                                searchText = ""
+                                categoryFilter = "All"
+                                ratingFilter = 0
+                                onlyCached = false
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.orange)
+                        }
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.top, 10)
-                .padding(.bottom, 6)
+                .padding(.bottom, 8)
                 
                 Divider()
                 
                 ScrollView {
-                    let filteredPresets = presets.filter { preset in
-                        let rating = modelRatings[preset.id] ?? 0
-                        let ratingOk: Bool = {
-                            switch ratingFilter {
-                            case 3: return rating == 3
-                            case 2: return rating >= 2
-                            case 1: return rating >= 1
-                            default: return true
-                            }
-                        }()
-                        let visible = menuVisibility.isModelVisible(preset.id)
-                            || selectedIDs.contains(preset.id)
-                            || preset.id == selection
-                        return ratingOk && visible
-                    }
-                    
                     if filteredPresets.isEmpty {
                         Text("No models match this filter")
                             .font(.callout)
                             .foregroundStyle(.secondary)
-                            .padding(.vertical, 20)
+                            .padding(.vertical, 24)
                             .padding(.horizontal, 12)
                     } else {
                         LazyVStack(spacing: 2) {
@@ -1457,6 +1596,8 @@ struct UpdatePillButton: View {
                                 let state = ModelPresetMenuState(preset: preset, models: models, modelCache: modelCache)
                                 ModelPresetDropdownRow(
                                     title: preset.title,
+                                    summary: preset.summary,
+                                    licenseBadge: preset.licenseBadge,
                                     state: state,
                                     isSelected: selectedIDs.contains(preset.id),
                                     rating: modelRatings[preset.id] ?? 0,
@@ -1490,7 +1631,7 @@ struct UpdatePillButton: View {
                 }
                 .frame(maxHeight: 520)
             }
-            .frame(width: 320)
+            .frame(width: 396)
         }
         .accessibilityLabel("Model preset")
     }
@@ -1509,6 +1650,8 @@ struct UpdatePillButton: View {
 
 private struct ModelPresetDropdownRow: View {
     let title: String
+    let summary: String
+    let licenseBadge: String?
     let state: ModelPresetMenuState
     let isSelected: Bool
     let rating: Int
@@ -1517,7 +1660,7 @@ private struct ModelPresetDropdownRow: View {
     let onRatingChanged: (Int) -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             Button(action: onToggleCheckbox) {
                 Image(systemName: isSelected ? "checkmark.square.fill" : "square")
                     .font(.body.weight(.medium))
@@ -1535,7 +1678,18 @@ private struct ModelPresetDropdownRow: View {
             }
             .buttonStyle(.plain)
 
-            Spacer()
+            if let badge = licenseBadge, !badge.isEmpty {
+                let isNonCommercial = badge.contains("NC")
+                Text(badge)
+                    .font(.system(size: 9, weight: .semibold))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        isNonCommercial ? Color.orange.opacity(0.16) : Color.secondary.opacity(0.11),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(isNonCommercial ? Color.orange : Color.secondary)
+            }
 
             HStack(spacing: 2) {
                 ForEach(1...3, id: \.self) { star in
@@ -1549,13 +1703,13 @@ private struct ModelPresetDropdownRow: View {
                     .buttonStyle(.borderless)
                 }
             }
-            .padding(.trailing, 4)
+            .padding(.trailing, 2)
 
             ModelPresetStatusIndicators(state: state)
         }
         .padding(.horizontal, 8)
         .frame(height: 28)
-        .help(state.helpText)
+        .help(summary.isEmpty ? state.helpText : "\(summary)\n\(state.helpText)")
     }
 }
 

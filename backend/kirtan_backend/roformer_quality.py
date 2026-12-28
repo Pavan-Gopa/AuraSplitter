@@ -57,16 +57,19 @@ class HyperMask:
         return self.bands(x) + mx.array(residual)
 
 
-def attach_hyperace(model, checkpoint: Path):
+def attach_hyperace(model, checkpoint: Path, *, preloaded_weights=None):
     import mlx.core as mx
     from mlx.utils import tree_flatten
     from mlx_audio_separator.separator.models.roformer.loader import (
         _load_state_dict, convert_torch_to_mlx_weights,
     )
-    converted = checkpoint.with_suffix(".safetensors")
-    weights = mx.load(str(converted)) if converted.is_file() else convert_torch_to_mlx_weights(
-        _load_state_dict(str(checkpoint))
-    )
+    if preloaded_weights is not None:
+        weights = preloaded_weights
+    else:
+        converted = checkpoint.with_suffix(".safetensors")
+        weights = mx.load(str(converted)) if converted.is_file() else convert_torch_to_mlx_weights(
+            _load_state_dict(str(checkpoint))
+        )
     trunk = {k: v for k, v in weights.items() if ".segm." not in k}
     params = dict(tree_flatten(model.parameters()))
     if params.keys() != trunk.keys() or any(v.shape != trunk[k].shape for k, v in params.items()):
@@ -77,6 +80,8 @@ def attach_hyperace(model, checkpoint: Path):
 
 
 def configure_mdx(separator, job, directory):
+    import gc
+
     instance = getattr(separator, "model_instance", None)
     if instance is None or not hasattr(instance, "model_run"):
         return
@@ -84,6 +89,9 @@ def configure_mdx(separator, job, directory):
         attach_hyperace(instance.model_run, Path(directory) / job.model_filename)
     if job.model_filename == "becruily_deux.ckpt":
         from .quality_models import build_mlx_model
+        # Release the initial mlx-audio-separator weights before building the corrected graph.
+        instance.model_run = None
+        gc.collect()
         instance.model_run = build_mlx_model(
             Path(directory) / job.model_filename, instance.model_data, converted=True
         )

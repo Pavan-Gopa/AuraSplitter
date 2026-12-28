@@ -9,7 +9,7 @@ import Foundation
 ///
 /// Layout: `~/Library/Caches/AuraSplitter/previews/`
 /// with one `<key>.json` per entry and a persisted `lru-index.json` LRU book.
-final class PreviewAnalysisDiskCache {
+final class PreviewAnalysisDiskCache: @unchecked Sendable {
     static let shared = PreviewAnalysisDiskCache()
 
     private let directory: URL
@@ -59,7 +59,18 @@ final class PreviewAnalysisDiskCache {
 
     /// Non-blocking variant for use from the main actor.
     func loadAsync(path: String) async -> AudioAnalysis? {
-        load(path: path)
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                guard let key = self.cacheKey(forPath: path),
+                      let data = try? Data(contentsOf: self.fileURL(forKey: key)),
+                      let analysis = try? JSONDecoder().decode(AudioAnalysis.self, from: data) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                self.touch(key)
+                continuation.resume(returning: analysis)
+            }
+        }
     }
 
     /// Persists `analysis` to disk and updates the LRU index, evicting as needed.
@@ -76,7 +87,23 @@ final class PreviewAnalysisDiskCache {
 
     /// Non-blocking variant for use from the main actor.
     func storeAsync(_ analysis: AudioAnalysis) async {
-        store(analysis)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                guard let key = self.cacheKey(forPath: analysis.path) else {
+                    continuation.resume()
+                    return
+                }
+                let fileURL = self.fileURL(forKey: key)
+                guard let data = try? JSONEncoder().encode(analysis) else {
+                    continuation.resume()
+                    return
+                }
+                try? data.write(to: fileURL, options: .atomic)
+                self.upsert(key: key, sizeBytes: data.count)
+                self.enforceLimits()
+                continuation.resume()
+            }
+        }
     }
 
     /// Removes any cached entry for `path`.

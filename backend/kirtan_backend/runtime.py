@@ -10,14 +10,30 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-from .model_catalog import metadata_for_model_stem, model_library_metadata_entries
+from .model_catalog import (
+    MODEL_PACK_BY_ID,
+    MODEL_PACK_ENTRIES,
+    metadata_for_model_stem,
+    model_library_metadata_entries,
+)
 from .onnx_backend import onnx_runtime_status
 from .render_estimates import model_usage_counts
 
 
 MODEL_SUFFIXES = {".ckpt", ".onnx", ".pth", ".pt", ".bin", ".yaml", ".safetensors"}
 SOURCE_MODEL_SUFFIXES = {".ckpt", ".onnx", ".pth", ".pt", ".bin"}
+KNOWN_MODEL_CONFIG_FILENAMES = frozenset(
+    entry.config_filename
+    for entry in MODEL_PACK_ENTRIES
+    if entry.config_filename
+)
 SOURCE_PLACEHOLDER_PREFIX = "KirtanSplitter source checkpoint removed after MLX conversion."
+
+
+def _is_tracked_model_file(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    return path.suffix.lower() in MODEL_SUFFIXES or path.name in KNOWN_MODEL_CONFIG_FILENAMES
 
 
 def runtime_stats(model_dir: str) -> dict:
@@ -263,7 +279,7 @@ def delete_model_cache_item(model_dir: str, item_path: str) -> dict:
 
     if target.parent != root:
         raise ValueError(f"Refusing to delete outside model cache: {item_path}")
-    if target.suffix.lower() not in MODEL_SUFFIXES:
+    if not _is_tracked_model_file(target):
         raise ValueError(f"Refusing to delete unsupported model cache file: {target.name}")
     if not target.exists():
         raise FileNotFoundError(f"Model cache file does not exist: {target.name}")
@@ -276,6 +292,57 @@ def delete_model_cache_item(model_dir: str, item_path: str) -> dict:
     result["deleted"] = {
         "filename": target.name,
         "path": str(target),
+        "sizeBytes": deleted_bytes,
+    }
+    return result
+
+
+def delete_model_group(model_dir: str, group_id: str) -> dict:
+    """Remove all cached files (checkpoint, converted weights, config) for a model group."""
+    root = Path(model_dir).expanduser().resolve()
+    groups = {group["id"]: group for group in model_cache_groups(str(root))}
+    group = groups.get(group_id)
+    if group is None:
+        raise FileNotFoundError(f"Model group does not exist: {group_id}")
+
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+    for path_str in (
+        group.get("sourcePath"),
+        group.get("convertedPath"),
+        group.get("configPath"),
+        *(item.get("path") for item in (group.get("files") or [])),
+    ):
+        if not path_str:
+            continue
+        candidate = Path(path_str).resolve(strict=False)
+        if candidate in seen or candidate.parent != root or not _is_tracked_model_file(candidate):
+            continue
+        seen.add(candidate)
+        candidates.append(candidate)
+
+    # Also remove any source placeholder file matching this group's stem if present.
+    for suffix in SOURCE_MODEL_SUFFIXES:
+        placeholder = (root / f"{group_id}{suffix}").resolve(strict=False)
+        if placeholder not in seen and placeholder.parent == root and placeholder.is_file():
+            seen.add(placeholder)
+            candidates.append(placeholder)
+
+    if not candidates:
+        raise FileNotFoundError(f"No cached files found for model group: {group_id}")
+
+    deleted_bytes = 0
+    deleted_files = []
+    for target in candidates:
+        if target.exists() and target.is_file():
+            deleted_bytes += target.stat().st_size
+            target.unlink()
+            deleted_files.append(target.name)
+
+    result = model_cache(str(root))
+    result["deleted"] = {
+        "groupID": group_id,
+        "filenames": deleted_files,
         "sizeBytes": deleted_bytes,
     }
     return result
@@ -321,11 +388,19 @@ def model_cache_groups(model_dir: str) -> list[dict]:
     root = Path(model_dir).expanduser()
     usage_counts = model_usage_counts(str(root))
 
+    # Map known config filenames (even when stem differs, e.g. dereverb_room_anvuew.yaml
+    # or vocals_238.json) to their primary model stem so assets never split across groups.
+    config_to_primary_stem: dict[str, str] = {}
+    for entry in MODEL_PACK_ENTRIES:
+        if entry.config_filename:
+            config_to_primary_stem[entry.config_filename] = Path(entry.filename).stem
+
     grouped: dict[str, list[Path]] = {}
     if root.exists():
         for path in root.iterdir():
-            if path.is_file() and path.suffix.lower() in MODEL_SUFFIXES:
-                grouped.setdefault(path.stem, []).append(path)
+            if _is_tracked_model_file(path):
+                stem = config_to_primary_stem.get(path.name, path.stem)
+                grouped.setdefault(stem, []).append(path)
 
     groups_by_id = {}
     for stem, paths in sorted(grouped.items(), key=lambda item: item[0].lower()):
@@ -352,6 +427,17 @@ def model_cache_groups(model_dir: str) -> list[dict]:
             include_empty=True,
             usage_counts=usage_counts,
         )
+
+    # Aura Vocal Ensemble is ready when its default member models are locally installed.
+    ensemble_group = groups_by_id.get("Aura-Ensemble")
+    if ensemble_group is not None:
+        member_stems = [Path(MODEL_PACK_BY_ID[k].filename).stem for k in ("hyperace_v2_vocal", "leap_xe_vocal")]
+        if all(
+            groups_by_id.get(ms, {}).get("localState") in ("installed", "downloaded")
+            for ms in member_stems
+        ):
+            ensemble_group["localState"] = "installed"
+            ensemble_group["converted"] = True
 
     existing_titles = {group["displayName"] for group in groups_by_id.values()}
     for preset_metadata in _header_preset_metadata_entries():
@@ -382,7 +468,7 @@ def _model_group_from_paths(
 ) -> dict | None:
     source = _first_path_with_suffix(paths, SOURCE_MODEL_SUFFIXES)
     converted = _first_path_with_suffix(paths, {".safetensors"})
-    config = _first_path_with_suffix(paths, {".yaml"})
+    config = _first_path_with_suffix(paths, {".yaml", ".json"})
     source_removed = bool(source and _is_source_placeholder(source))
     if not include_empty and converted is None and (source is None or source_removed):
         return None
@@ -392,15 +478,22 @@ def _model_group_from_paths(
     visible_files = [
         _cache_file_entry(path)
         for path in sorted(paths, key=lambda item: _group_file_sort_key(item))
-        if path.suffix.lower() != ".yaml" and not _is_source_placeholder(path)
+        if path.suffix.lower() not in {".yaml", ".json"} and not _is_source_placeholder(path)
     ]
+    is_quality = metadata.get("modelType") == "Quality"
+    required_config = metadata.get("configFilename")
+    quality_ready = is_quality and source is not None and not source_removed and (
+        not required_config or config is not None
+    )
+    has_any_files = any(not _is_source_placeholder(p) for p in paths)
     group = _model_group(
         stem=stem,
         metadata=metadata,
-        converted=converted is not None,
+        converted=(converted is not None) or quality_ready,
         has_source=source is not None and not source_removed,
         source_removed=source_removed,
         can_delete_source=bool(source and converted and config and not source_removed),
+        can_delete_group=has_any_files,
         total_bytes=sum(path.stat().st_size for path in paths),
         source_bytes=source_bytes,
         converted_bytes=converted_bytes,
@@ -449,6 +542,7 @@ def _model_group(
     config_path: str | None,
     usage_count: int,
     files: list[dict],
+    can_delete_group: bool = False,
 ) -> dict:
     if converted:
         local_state = "installed"
@@ -473,6 +567,7 @@ def _model_group(
         "hasSource": has_source,
         "sourceRemoved": source_removed,
         "canDeleteSource": can_delete_source,
+        "canDeleteGroup": can_delete_group,
         "totalBytes": total_bytes,
         "sourceBytes": source_bytes,
         "convertedBytes": converted_bytes,
@@ -510,7 +605,7 @@ def model_cache_items(model_dir: str) -> list[dict]:
     if not root.exists():
         return []
 
-    files = [path for path in root.iterdir() if path.is_file() and path.suffix.lower() in MODEL_SUFFIXES]
+    files = [path for path in root.iterdir() if _is_tracked_model_file(path)]
     stems_with_safetensors = {path.stem for path in files if path.suffix.lower() == ".safetensors"}
     items = []
     for path in sorted(files, key=lambda item: item.name.lower()):
@@ -523,7 +618,7 @@ def model_cache_items(model_dir: str) -> list[dict]:
 def _cache_file_entry(path: Path) -> dict:
     if path.suffix.lower() == ".safetensors":
         kind = "converted"
-    elif path.suffix.lower() == ".yaml":
+    elif path.suffix.lower() in {".yaml", ".json"}:
         kind = "config"
     elif _is_source_placeholder(path):
         kind = "source_placeholder"

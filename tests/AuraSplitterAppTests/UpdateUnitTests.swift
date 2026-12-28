@@ -154,6 +154,29 @@ final class MockURLProtocol: URLProtocol {
         XCTAssertNil(release.downloadSizeBytes)
     }
 
+    func testAtomFallbackUsesUnversionedAssetNameFromSha256Line() throws {
+        let shaHex = String(repeating: "cd", count: 32)
+        let sampleAtom = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>tag:github.com,2008:Repository/123/v1.3.0</id>
+            <link rel="alternate" type="text/html" href="https://github.com/Pavan-Gopa/AuraSplitter/releases/tag/v1.3.0"/>
+            <title>AuraSplitter 1.3.0</title>
+            <content type="html">&lt;p&gt;sha256(AuraSplitter-arm64.zip) = \(shaHex)&lt;/p&gt;</content>
+          </entry>
+        </feed>
+        """.data(using: .utf8)!
+
+        let release = try XCTUnwrap(GitHubReleaseChecker.parseAtom(data: sampleAtom))
+        XCTAssertEqual(release.version.displayString, "1.3.0")
+        XCTAssertEqual(
+            release.downloadURL.absoluteString,
+            "https://github.com/Pavan-Gopa/AuraSplitter/releases/download/v1.3.0/AuraSplitter-arm64.zip"
+        )
+        XCTAssertEqual(release.zipSHA256, shaHex)
+    }
+
     func testLatestReleaseSurfaces403BodyWhenAtomFails() async {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]

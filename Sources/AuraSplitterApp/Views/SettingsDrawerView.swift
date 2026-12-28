@@ -5,6 +5,7 @@ struct SettingsDrawerView: View {
     @ObservedObject var processPresetStore: ProcessSettingsPresetStore
     @Binding var settings: SeparationSettings
     @Binding var selectedProcessPresetID: String
+    var selectedModelIDs: Set<String> = []
     @Binding var selectedSection: SettingsDrawerSection
     let applyProcessPresetAction: (String) -> Void
     let closeAction: () -> Void
@@ -40,6 +41,7 @@ struct SettingsDrawerView: View {
             processPresetStore: processPresetStore,
             settings: $settings,
             selectedProcessPresetID: $selectedProcessPresetID,
+            selectedModelIDs: selectedModelIDs,
             applyProcessPresetAction: applyProcessPresetAction
         )
     }

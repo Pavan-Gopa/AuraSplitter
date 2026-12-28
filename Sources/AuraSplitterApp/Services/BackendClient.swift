@@ -379,7 +379,7 @@ final class BackendClient: ObservableObject {
         return try decodeArray(SeparationPreset.self, from: result, key: "presets")
     }
 
-    func listModels(limit: Int) async throws -> [SeparatorModel] {
+    func listModels(limit: Int = 120) async throws -> [SeparatorModel] {
         let result = try await sendRequest(method: "list_models", params: ["limit": limit])
         return try decodeArray(SeparatorModel.self, from: result, key: "models")
     }
@@ -542,6 +542,79 @@ final class BackendClient: ObservableObject {
             errorMessage = error.localizedDescription
             appendLog("Model source delete failed: \(error.localizedDescription)\n")
         }
+    }
+
+    func deleteModelGroup(_ group: ModelCacheGroup) async {
+        guard !isProcessing else { return }
+        do {
+            let result = try await sendRequest(method: "delete_model_group", params: ["groupID": group.id])
+            modelCache = try decodeObject(ModelCache.self, from: result)
+            models = (try? await listModels(limit: 120)) ?? models
+            runtimeStats = try? await fetchRuntimeStats()
+            statusLine = "Removed cached model \(group.displayName)"
+        } catch {
+            errorMessage = error.localizedDescription
+            appendLog("Model group delete failed: \(error.localizedDescription)\n")
+        }
+    }
+
+    func clearModelCache() async {
+        guard !isProcessing else { return }
+        do {
+            _ = try await sendRequest(method: "clear_cache", params: [:])
+            runtimeStats = try? await fetchRuntimeStats()
+            statusLine = "Unloaded hot model from GPU memory"
+        } catch {
+            errorMessage = error.localizedDescription
+            appendLog("Clear model cache failed: \(error.localizedDescription)\n")
+        }
+    }
+
+    func manualEnsemble(
+        inputPaths: [String],
+        weights: [Double],
+        method: String,
+        outputDirectory: URL,
+        outputName: String,
+        outputFormat: String,
+        flacCompressionLevel: Int
+    ) async throws -> SeparationSummary {
+        guard !isCancelling else {
+            throw BackendClientError.cancelled
+        }
+        isProcessing = true
+        isCancelling = false
+        progress = 0
+        currentStage = "Blending stems"
+        statusLine = "Running manual ensemble"
+        defer { isProcessing = false }
+
+        let params: [String: Any] = [
+            "inputPaths": inputPaths,
+            "weights": weights,
+            "method": method,
+            "outputDir": outputDirectory.path,
+            "outputName": outputName,
+            "outputFormat": outputFormat,
+            "flacCompressionLevel": flacCompressionLevel,
+        ]
+        let requestID = nextRequestID()
+        let result = try await withTaskCancellationHandler {
+            try await sendRequest(method: "manual_ensemble", params: params, requestID: requestID)
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                await self?.cancelCurrentOperation()
+            }
+        }
+        let summary = try decodeObject(SeparationSummary.self, from: result)
+        progress = 1
+        currentStage = "Complete"
+        statusLine = "Done · Manual Ensemble"
+        lastSummary = summary
+        if let cache = summary.modelCache {
+            modelCache = cache
+        }
+        return summary
     }
 
     func clearBackendLog() {

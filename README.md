@@ -101,18 +101,24 @@ A three-step flow that builds complex processing chains visually:
 | XLANCE | Nine checkpoints | Percussion, drums, orchestra, vocals, keys or bass and a residual |
 | Aura Focus | Seven Mega single-target models | Percussion, flute, keys, accordion, organ, bells or tambourine |
 | Aura Vocal Dereverb 22 / Room Mono | Anvuew | Dry signal and room |
-| Apollo | Vocal Enhancer v1/v2, Universal, MP3 Restoration | Restored copy |
+| Apollo | Vocal Enhancer v1/v2, Universal, MP3 Restoration | Restored copy (Dry/Wet + cutoff) |
+| UniverSR | Audio 48 kHz, Speech 48 kHz | 48 kHz bandwidth-extended & upscaled copy |
+| Historical Denoiser | Multi-Stage Archival U-Net | Archival tape / click / hiss denoised copy |
+| SCNet-XL / Choir SATB | SCNet-XL 4-stem, SCNet Masked Choir | 4-stem music split or Soprano / Alto / Tenor / Bass choir split |
 | DeFormer S / M | Experimental 12-stem split | Includes sitar, guitars, wind, strings and pitched percussion |
 | SpatialFormer / MedleyVox | Center / Wide v4 or two singers | Stereo center and width, or two mono voices |
 
 ### Local quality tools in 1.3
 
-- **A/B · 30 s** tests two models on a chosen excerpt. The loop includes the original. Click a track for exclusive solo, or combine tracks with S, mute with M and adjust relative levels. Closing the sheet discards temporary audio. **Mix · 30 s** opens the same player for selected results.
-- **Process Settings** offers model overlap, a manual divisor (4× gives 75% overlap), and the previous MDXC step in seconds. Saved custom settings from earlier versions keep their step. Fixed-window networks use their own default in Legacy mode. Separate L/R is for independent signals on stereo channels.
-- **Aura Vocal Ensemble** defaults to equal weights for HyperACE v2 and Leap Xe. Set a weight to zero to drop a member. Median uses all three. Minimum picks the quietest complex bin and may suppress detail.
-- Choose **Apollo** to set the restored percentage and optional low-pass cutoff for its input. Right-click a stem to restore a separate copy using those settings. Compare by ear before committing to regenerated detail.
-- New checkpoints download on demand to `~/AI_LOCAL_MODELS/Sound/AuraSplitter` by default. Interrupted downloads can resume if the server supports byte ranges. Size and SHA-256 are checked before loading. Missing weights require internet. The new models use local processing and the original export sample rate.
-- The build fetches a pinned source archive via `script/setup_networks.py`. The corresponding LICENSE and [third-party notices](https://github.com/Anjok07/ultimatevocalremovergui/blob/v6.0.3/THIRD_PARTY_NOTICES.md) are copied to the embedded Python package. Each checkpoint has its own terms. Check the model details before commercial use or redistribution. Some models have noncommercial or unspecified terms.
+- **A/B Audition** tests two models on a chosen 15 s / 30 s / 60 s excerpt alongside the original, with clickable exclusive solo, live playhead scrubbing, and loop controls.
+- **Pro Stem Mixer (`Mix`)** opens selected stems in a sample-accurate **unity-gain** multi-track mixer with Loop A/B markers, Full-track mode, Master gain + dBFS peak meter, per-track **Mute / Solo / ∅ Phase Invert / 0–150% gain**, and offline **Export Mix…** (streaming 32-bit WAV bounce).
+- **Manual Ensemble** blends 2+ existing stems locally with all 6 UVR6 algorithms: Minimum Spectrum, Maximum Spectrum, Weighted Average (Waveform), Average Spectrum (Complex STFT), Median Spectrum, and Median Waveform.
+- **Searchable, Categorized Model Picker & Storage Manager** lets you filter models by category (`Vocals`, `Multi-Stem`, `Instruments`, `Cleanup`, `Restore`, `Spatial`), search by name/stem/architecture, filter to locally cached models, inspect license badges (`MIT`, `CC BY`, `CC BY-NC`, etc.), and delete any cached model group directly from Settings → Models.
+- **Process Settings** offers model overlap, a manual divisor (`Fast` 2×, `Heavy` 4×, `Max` 6×, `Extreme` 8×), and the previous MDXC step in seconds. Built-in process presets only adjust global processing parameters and never clobber model-specific Apollo, UniverSR, or Ensemble tuning. Separate L/R is for independent signals on stereo channels.
+- **Aura Vocal Ensemble** defaults to equal weights for HyperACE v2 and Leap Xe. Set a weight to zero to drop a member. Changing weights or ensemble algorithm keeps the models hot in GPU cache without reloading.
+- Choose **Apollo**, **UniverSR**, or **Historical Denoiser** for restoration and 48 kHz bandwidth extension, or right-click any result stem → **Restore / Enhance Copy** to create an enhanced copy directly alongside your stems.
+- New checkpoints download on demand to `~/AI_LOCAL_MODELS/Sound/AuraSplitter` by default. Interrupted downloads resume via HTTP byte ranges, and exact byte size + SHA-256 are verified before loading. UniverSR preserves its 48 kHz upscaled sample rate; all other models preserve the source sample rate and codec.
+- The build fetches a pinned source archive via `script/setup_networks.py`. The corresponding LICENSE and [third-party notices](https://github.com/Anjok07/ultimatevocalremovergui/blob/v6.0.3/THIRD_PARTY_NOTICES.md) are copied to the embedded Python package. Each checkpoint has its own terms — license badges are shown in the model picker so you can review non-commercial terms before commercial use or redistribution.
 
 ## Install
 

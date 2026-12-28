@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import math
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -29,7 +31,13 @@ from .model_catalog import (
 )
 from .onnx_backend import onnx_runtime_status
 from .render_estimates import estimate_render_time, record_render_benchmark
-from .runtime import delete_model_cache_item, delete_model_group_source, model_cache, runtime_stats
+from .runtime import (
+    delete_model_cache_item,
+    delete_model_group,
+    delete_model_group_source,
+    model_cache,
+    runtime_stats,
+)
 from .presets import PRESETS, PostPassSpec, preset_list, resolve_post_pass_chain
 
 ProgressCallback = Callable[[str, str, float, dict | None], None]
@@ -160,21 +168,34 @@ class MlxSeparatorEngine:
              "isDownloaded": self._is_model_downloaded(entry.filename)}
             for entry in MODEL_PACK_BY_ID.values() if entry.model_type == "Quality"
         ]
-        models: list[dict] = []
+        quality_filenames = {item["filename"] for item in quality_models}
+        preset_filenames = {preset.model_filename for preset in PRESETS.values()}
+        priority_models: list[dict] = []
+        other_models: list[dict] = []
         for filename, info in simplified.items():
-            models.append(
-                {
-                    "filename": filename,
-                    "name": self._display_model_name(filename, info.get("Name", filename)),
-                    "type": info.get("Type", "Unknown"),
-                    "stems": info.get("Stems", []),
-                    "sdr": info.get("SDR", {}),
-                    "isDownloaded": self._is_model_downloaded(filename),
-                }
-            )
-            if len(models) >= limit:
-                break
-        return (models + quality_models)[:limit]
+            if filename in quality_filenames:
+                continue
+            raw_name = info.get("Name", filename)
+            display_name = self._display_model_name(filename, raw_name)
+            downloaded = self._is_model_downloaded(filename)
+            item = {
+                "filename": filename,
+                "name": display_name,
+                "type": info.get("Type", "Unknown"),
+                "stems": info.get("Stems", []),
+                "sdr": info.get("SDR", {}),
+                "isDownloaded": downloaded,
+            }
+            if (
+                downloaded
+                or filename in preset_filenames
+                or get_model_pack_entry(filename) is not None
+                or display_name != raw_name
+            ):
+                priority_models.append(item)
+            else:
+                other_models.append(item)
+        return (priority_models + quality_models + other_models)[:limit]
 
     def list_presets(self) -> list[dict]:
         return preset_list(self.model_dir)
@@ -192,6 +213,157 @@ class MlxSeparatorEngine:
 
     def delete_model_group_source(self, group_id: str) -> dict:
         return delete_model_group_source(self.model_dir, group_id)
+
+    def delete_model_group(self, group_id: str) -> dict:
+        return delete_model_group(self.model_dir, group_id)
+
+    def clear_cache(self) -> dict:
+        evicted = len(self._separator_cache)
+        while self._separator_cache:
+            _, (separator, _) = self._separator_cache.popitem(last=False)
+            self._release_separator(separator)
+        return {"cleared": evicted}
+
+    def _release_separator(self, separator) -> None:
+        del separator
+        gc.collect()
+        if "torch" in sys.modules:
+            try:
+                torch_mod = sys.modules["torch"]
+                if hasattr(torch_mod, "mps") and torch_mod.backends.mps.is_available():
+                    torch_mod.mps.empty_cache()
+            except Exception:
+                pass
+        if "mlx.core" in sys.modules:
+            try:
+                mx_mod = sys.modules["mlx.core"]
+                clear_fn = getattr(mx_mod, "clear_cache", None) or getattr(getattr(mx_mod, "metal", None), "clear_cache", None)
+                if callable(clear_fn):
+                    clear_fn()
+            except Exception:
+                pass
+
+    def manual_ensemble(self, params: dict, progress: ProgressCallback) -> dict:
+        """Blend 2+ existing audio files using UVR6 spectral/waveform ensemble algorithms."""
+        from .quality_audio import manual_ensemble_files
+        from .quality_options import ENSEMBLE_METHODS
+
+        self._cancel_event.clear()
+        input_paths = params.get("inputPaths") or params.get("input_paths") or []
+        if not isinstance(input_paths, list) or len(input_paths) < 2:
+            raise ValueError("Manual ensemble requires at least two input audio files.")
+        method = str(params.get("method", "average"))
+        if method not in ENSEMBLE_METHODS:
+            raise ValueError(f"Unknown ensemble method: {method}")
+        raw_weights = params.get("weights")
+        if raw_weights is None:
+            weights = [1.0] * len(input_paths)
+        else:
+            weights = [float(w) for w in raw_weights]
+        if len(weights) != len(input_paths) or any(w <= 0 for w in weights):
+            raise ValueError("Each input file needs a positive weight.")
+        if method in ("median", "median_wave") and len(input_paths) < 3:
+            raise ValueError("Median ensemble requires at least three input files.")
+
+        first_path = Path(str(input_paths[0])).expanduser()
+        output_dir = Path(str(params.get("outputDir") or first_path.parent)).expanduser()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output_format = str(params.get("outputFormat", "WAV")).upper()
+        if output_format not in ("WAV", "FLAC"):
+            output_format = "WAV"
+        flac_level = max(0, min(12, int(params.get("flacCompressionLevel", 5))))
+        raw_name = str(params.get("outputName") or "").strip()
+        if not raw_name:
+            raw_name = re.sub(r"_\([^)]+\).*$", "", first_path.stem) or first_path.stem
+        safe_name = re.sub(r'[\\/*?:"<>|]', "", raw_name).strip() or "Ensemble"
+
+        method_labels = {
+            "average": "Avg",
+            "average_spec": "Avg Spec",
+            "median": "Median Spec",
+            "minimum": "Min Spec",
+            "maximum": "Max Spec",
+            "median_wave": "Median Wave",
+        }
+        label = method_labels.get(method, method)
+        started = time.perf_counter()
+        started_at = time.time()
+        source_format = self._source_audio_format(first_path)
+
+        def emit_progress(stage: str, msg: str, frac: float):
+            progress(stage, msg, frac, self.runtime_stats())
+
+        raw_output, _ = manual_ensemble_files(
+            input_paths,
+            weights,
+            method,
+            output_dir,
+            self._raise_if_cancelled,
+            progress=emit_progress,
+        )
+        self._raise_if_cancelled()
+        progress("postprocessing", "Conforming ensemble output format", 0.94, self.runtime_stats())
+        conformed = self._conform_outputs_to_source_format(
+            [raw_output],
+            replace(source_format, frames=None),
+            job=None,
+        )
+        out_path = Path(conformed[0])
+        desired = output_dir / f"{safe_name}_(Ensemble)_{label}{out_path.suffix}"
+        target = self._allocate_versioned_stem_path(
+            desired, first_path, ignore_paths={out_path.resolve()}
+        )
+        if out_path.resolve() != target.resolve():
+            out_path.replace(target)
+            out_path = target
+
+        synthetic_job = SeparationJob(
+            input_path=str(first_path),
+            output_dir=str(output_dir),
+            model_filename=f"Manual-Ensemble-{label}",
+            preset="manual_ensemble",
+            output_format=output_format,
+            flac_compression_level=flac_level,
+            process_preset_id="manual_ensemble",
+            process_preset_title=f"Manual Ensemble ({label})",
+            quality=QualityOptions(method=method),
+        )
+        self._write_output_metadata(out_path, synthetic_job)
+        if output_format == "FLAC" and out_path.suffix.lower() != ".flac":
+            out_path = self._ensure_flac_output(out_path, synthetic_job)
+
+        elapsed = time.perf_counter() - started
+        completed_at = time.time()
+        source_duration = self._audio_duration_seconds(first_path)
+        post_run = {
+            "modelHot": True,
+            "sourceDurationSeconds": round(source_duration, 2) if source_duration else None,
+            "elapsedSeconds": round(elapsed, 2),
+            "realtimeFactor": round(source_duration / elapsed, 2) if (source_duration and elapsed > 0) else None,
+            "overlapLabel": f"{label} · {len(input_paths)} stems",
+            "speedMode": "Local DSP",
+            "outputFormat": output_format,
+        }
+        file_entry = self._file_result(str(out_path), synthetic_job.model_filename)
+        file_entry["runInfo"] = dict(post_run)
+        file_entry["runInfo"]["stem"] = file_entry.get("stem")
+        file_entry["runInfo"]["path"] = file_entry.get("path")
+        self._write_run_sidecar(out_path, synthetic_job, post_run=post_run)
+        progress("complete", "Done", 1.0, self.runtime_stats())
+        return {
+            "model": f"Manual Ensemble · {label}",
+            "preset": "manual_ensemble",
+            "processPresetID": "manual_ensemble",
+            "processPresetTitle": f"Manual Ensemble ({label})",
+            "startedAt": started_at,
+            "completedAt": completed_at,
+            "elapsedSeconds": round(elapsed, 2),
+            "files": [file_entry],
+            "metrics": None,
+            "modelHot": True,
+            "modelCache": model_cache(self.model_dir),
+            "postRunStats": post_run,
+        }
 
     def analyze_audio(self, path: str, waveform_points: int = 8192, spectrogram_columns: int = 8192, spectrogram_bins: int = 224, binary_payload: bool = True) -> dict:
         return analyze_audio(path, waveform_points, spectrogram_columns, spectrogram_bins, binary_payload=binary_payload)
@@ -374,6 +546,8 @@ class MlxSeparatorEngine:
         self._raise_if_cancelled()
         resolved_batch_size = self._resolve_mdxc_batch_size(job)
         separator, model_hot = self._get_or_load_separator(job, progress)
+        if hasattr(separator, "configure"):
+            separator.configure(job)
         # latency_safe_* speed modes force MDXC batch=1 inside mlx-audio-separator.
         # Re-assert the user's batch after Separator construction so Batch 2/4 is real.
         self._force_separator_batch_size(separator, resolved_batch_size)
@@ -401,7 +575,15 @@ class MlxSeparatorEngine:
             )
         self._raise_if_cancelled()
         progress("postprocessing", "Conforming stems to source audio format", 0.94, self.runtime_stats())
-        output_files = self._conform_outputs_to_source_format(output_files, source_format, job=job)
+        conform_format = source_format
+        if (
+            hasattr(separator, "network")
+            and separator.network.entry.architecture == "UniverSR"
+            and (source_format.sample_rate or 0) < separator.network.rate
+        ):
+            # UniverSR intentionally upscales lower-rate recordings to 48 kHz; keep the upscaled rate.
+            conform_format = replace(source_format, sample_rate=separator.network.rate, frames=None)
+        output_files = self._conform_outputs_to_source_format(output_files, conform_format, job=job)
         if job.output_format == "FLAC":
             output_files = [str(self._ensure_flac_output(Path(f), job)) for f in output_files]
         output_files = self._finalize_output_files(job, output_files, input_path)
@@ -439,6 +621,9 @@ class MlxSeparatorEngine:
             )
             if net.entry.architecture == "Apollo":
                 post_run["overlapLabel"] += f" · Wet {job.quality.wet}%"
+            elif net.entry.architecture == "UniverSR":
+                bw = f" · {job.quality.universr_bandwidth // 1000} kHz" if job.quality.universr_bandwidth else " · Auto"
+                post_run["overlapLabel"] += f" · Wet {job.quality.wet}%{bw}"
             elif net.entry.architecture == "Ensemble":
                 post_run["overlapLabel"] += f" · {job.quality.method} " + "/".join(map(str, job.quality.weights))
         # Attach the same run stats to each stem for the Results Info UI,
@@ -554,6 +739,14 @@ class MlxSeparatorEngine:
         }
 
     def _separator_fingerprint(self, job: SeparationJob, batch_size: int | None = None) -> str:
+        entry = get_model_pack_entry(job.model_filename or "")
+        if entry and entry.model_type == "Quality":
+            # Runtime knobs (wet, cutoff, overlap factor, ensemble weights/method) are updated in place
+            # via QualitySeparator.configure(job) so loaded weights stay hot in RAM.
+            ensemble_mask = (
+                str(job.quality.active_ensemble_mask()) if entry.id == "aura_vocal_ensemble" else ""
+            )
+            return "|".join(["quality", job.model_filename or "", ensemble_mask])
         perf = job.performance_flags or {}
         perf_key = "|".join(f"{key}={perf.get(key)}" for key in sorted(perf.keys()))
         resolved_batch = job.mdxc_batch_size if batch_size is None else batch_size
@@ -564,7 +757,8 @@ class MlxSeparatorEngine:
                 str(job.mdxc_override_model_segment_size),
                 str(resolved_batch),
                 str(job.mdxc_overlap),
-                str(job.quality),
+                str(job.quality.overlap),
+                str(job.quality.separate_channels),
                 str(job.speed_mode or ""),
                 str(job.cache_clear_policy or ""),
                 str(job.write_workers),
@@ -630,7 +824,8 @@ class MlxSeparatorEngine:
         progress("model_ready", "Model ready", 0.30, self.runtime_stats())
         self._separator_cache[fingerprint] = (separator, job.model_filename)
         while len(self._separator_cache) > SEPARATOR_CACHE_CAPACITY:
-            _, evicted_model = self._separator_cache.popitem(last=False)
+            _, (evicted_separator, evicted_model) = self._separator_cache.popitem(last=False)
+            self._release_separator(evicted_separator)
             self.logger.info(
                 "Evicted cached Separator for %s (capacity %d reached)",
                 evicted_model,
@@ -766,6 +961,7 @@ class MlxSeparatorEngine:
                 process_preset_id=job.process_preset_id or "builtin.default",
                 audio_duration_seconds=float(source_duration),
                 gpu_core_count=gpu_core_count,
+                quality=asdict(job.quality),
             )
             seconds = estimate.get("estimatedSeconds")
             if seconds and float(seconds) > 0:
@@ -1294,7 +1490,7 @@ class MlxSeparatorEngine:
             f"process={process_title}; "
             f"chunk={chunk}; "
             f"segment={job.mdxc_segment_size}; "
-            f"overlap={job.mdxc_overlap}; "
+            f"overlap={job.quality.summary(job)}; "
             f"batch={job.mdxc_batch_size}; "
             f"speed={job.speed_mode}"
         )

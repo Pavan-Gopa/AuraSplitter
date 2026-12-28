@@ -8,9 +8,16 @@ struct SeparationPreset: Identifiable, Hashable, Codable {
     let expectedStems: [String]
     var usageCount: Int? = nil
     var qualityRunner: String? = nil
+    var category: String? = nil
+    var licenseBadge: String? = nil
+    var architecture: String? = nil
 
     var normalizedUsageCount: Int {
         max(0, usageCount ?? 0)
+    }
+
+    var effectiveCategory: String {
+        category ?? "Other"
     }
 }
 

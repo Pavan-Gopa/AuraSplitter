@@ -8,6 +8,7 @@ from pathlib import Path
 ASSETS = json.loads(Path(__file__).with_name("quality_assets.json").read_text())
 ENSEMBLE = "aura_vocal_ensemble"
 APOLLO = {"apollo_v2": 192, "apollo_universal": 384, "apollo_mp3": 256, "apollo_v1": 256}
+UNIVERSR = {"universr_audio", "universr_speech"}
 DEFORMER_STEMS = ("drums", "bass", "vocals", "piano", "ac_guitar", "e_guitar", "wind",
                   "pitched_perc", "keys", "sitar", "sfx", "strings")
 
@@ -83,3 +84,19 @@ def quality_entries(make):
     yield entry("medleyvox", "MedleyVox · Two voices", "vocals_238.pth", "MedleyVox", "voice_a voice_b",
                 "CC BY 4.0", "Split two singers on an isolated vocal track at 24 kHz mono",
                 "vocals_238.json", backend="MPS")
+    yield entry("scnet_xl", "SCNet-XL · 4 stems", "model_scnet_ep_54_sdr_9.8051.ckpt", "SCNet",
+                "drums bass other vocals", "MIT",
+                "Fast sparse-compression 4-stem split (SDR 9.81); great ensemble partner for RoFormer",
+                backend="MPS")
+    yield entry("scnet_choir", "SCNet · Choir SATB", "scnet_masked_choirsep_exp.ckpt", "SCNet",
+                "soprano alto tenor bass", "Community weights · terms unspecified",
+                "Split vocal choir or harmony into Soprano, Alto, Tenor and Bass", backend="MPS")
+    yield entry("universr_audio", "UniverSR · Audio 48", "universr-audio.bin", "UniverSR", "upscaled",
+                "CC BY 4.0", "Flow-matching 48 kHz super-resolution for muffled music, speech and effects",
+                "universr-audio.yaml", backend="MPS")
+    yield entry("universr_speech", "UniverSR · Speech 48", "universr-speech.bin", "UniverSR", "upscaled",
+                "CC BY 4.0", "Flow-matching 48 kHz super-resolution tuned for voices and dictaphone recordings",
+                "universr-speech.yaml", backend="MPS")
+    yield entry("historical_denoiser", "Historical Denoiser 22", "checkpoint_denoiser.pt", "HistoricalDenoiser",
+                "denoised noise", "MIT",
+                "Two-stage U-Net denoiser for noisy archival and tape recordings at 22 kHz", backend="MPS")

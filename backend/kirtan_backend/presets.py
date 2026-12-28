@@ -5,6 +5,51 @@ from dataclasses import dataclass
 from .model_catalog import MODEL_PACK_BY_ID
 
 
+def _short_license(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    low = raw.lower()
+    if "by-nc" in low or "non-commercial" in low or "noncommercial" in low:
+        return "CC BY-NC"
+    if "by-sa" in low:
+        return "CC BY-SA"
+    if "cc by 4.0" in low or "cc-by-4.0" in low:
+        return "CC BY"
+    if "gpl" in low:
+        return "GPL-3.0"
+    if "apache" in low:
+        return "Apache-2.0"
+    if low.startswith("mit"):
+        return "MIT"
+    if "member model" in low:
+        return "Mixed"
+    return "Community"
+
+
+def _preset_category(preset_id: str, entry) -> str:
+    if preset_id in (
+        "vocal_clean", "viperx_vocal", "viperx_karaoke",
+        "hyperace_v2_vocal", "leap_xe_vocal", "becruily_deux",
+        "lead_back_bve_gonza", "lead_back_karaoke_anvuew",
+        "mega_lead_vocal", "mega_back_vocal",
+        "vocals_pro_live", "vocals_pro_live_max",
+        "aura_vocal_ensemble", "giant_trio", "xlance_vox", "medleyvox", "scnet_choir",
+    ):
+        return "Vocals"
+    if preset_id in ("kirtan_pro", "sub_perceptual", "sub_base", "scnet_xl", "deformer_s", "deformer_m"):
+        return "Multi-Stem"
+    if preset_id in (
+        "dereverb_vocal_anvuew", "dereverb_strong_sucial", "denoise_vocal_aufr33",
+        "dereverb_bs", "dereverb_room", "historical_denoiser",
+    ):
+        return "Cleanup"
+    if entry and entry.architecture in ("Apollo", "UniverSR"):
+        return "Restore"
+    if entry and entry.architecture == "SpatialFormer":
+        return "Spatial"
+    return "Instruments"
+
+
 @dataclass(frozen=True)
 class SeparationPreset:
     id: str
@@ -15,6 +60,8 @@ class SeparationPreset:
     post_passes: tuple[PostPassSpec, ...] = ()
 
     def to_dict(self, usage_count: int = 0) -> dict:
+        entry = MODEL_PACK_BY_ID.get(self.id)
+        license_badge = _short_license(entry.license if entry else None)
         return {
             "id": self.id,
             "title": self.title,
@@ -22,8 +69,11 @@ class SeparationPreset:
             "summary": self.summary,
             "expectedStems": list(self.expected_stems),
             "usageCount": max(0, int(usage_count)),
+            "category": _preset_category(self.id, entry),
+            **({"licenseBadge": license_badge} if license_badge else {}),
+            **({"architecture": entry.architecture} if entry else {}),
             **({"qualityRunner": entry.architecture}
-               if (entry := MODEL_PACK_BY_ID.get(self.id)) and entry.model_type == "Quality" else {}),
+               if entry and entry.model_type == "Quality" else {}),
             "postPasses": [
                 {
                     "presetId": post.preset_id,

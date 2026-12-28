@@ -148,8 +148,12 @@ struct GitHubReleaseChecker: ReleaseChecking {
         let tagName = best.tag
         let version = best.version
         let entry = best.entry
-        let zipURLString = "https://github.com/\(UpdateConstants.repoOwner)/\(UpdateConstants.repoName)/releases/download/\(tagName)/AuraSplitter-\(version.displayString)-arm64.zip"
-        let dmgURLString = "https://github.com/\(UpdateConstants.repoOwner)/\(UpdateConstants.repoName)/releases/download/\(tagName)/AuraSplitter-\(version.displayString)-arm64.dmg"
+        let resolvedZipName = assetNameFromBody(entry.content) ?? "AuraSplitter-arm64.zip"
+        let resolvedDmgName = resolvedZipName.hasSuffix(".zip")
+            ? String(resolvedZipName.dropLast(4)) + ".dmg"
+            : "AuraSplitter-arm64.dmg"
+        let zipURLString = "https://github.com/\(UpdateConstants.repoOwner)/\(UpdateConstants.repoName)/releases/download/\(tagName)/\(resolvedZipName)"
+        let dmgURLString = "https://github.com/\(UpdateConstants.repoOwner)/\(UpdateConstants.repoName)/releases/download/\(tagName)/\(resolvedDmgName)"
 
         return AppReleaseInfo(
             version: version,
@@ -158,9 +162,20 @@ struct GitHubReleaseChecker: ReleaseChecking {
             notesURL: entry.linkHref.isEmpty ? nil : entry.linkHref,
             downloadURL: URL(string: zipURLString)!,
             downloadSizeBytes: nil,
-            zipSHA256: sha256FromBody(entry.content, assetName: "AuraSplitter-\(version.displayString)-arm64.zip"),
+            zipSHA256: sha256FromBody(entry.content, assetName: resolvedZipName),
             dmgURL: URL(string: dmgURLString)
         )
+    }
+
+    private static func assetNameFromBody(_ body: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: #"sha256\s*\(\s*([^)\s]+\.zip)\s*\)\s*[:=]\s*[0-9a-fA-F]{64}"#) else {
+            return nil
+        }
+        let range = NSRange(body.startIndex..., in: body)
+        guard let match = regex.firstMatch(in: body, range: range),
+              let nameRange = Range(match.range(at: 1), in: body)
+        else { return nil }
+        return String(body[nameRange])
     }
 
     private static func preferredAsset(from assets: [GitHubAsset], suffix: String) -> GitHubAsset? {

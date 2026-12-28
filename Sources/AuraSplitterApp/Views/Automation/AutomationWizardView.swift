@@ -1107,6 +1107,10 @@ struct AutomationMatrixStepView: View {
     private let gridRowSpacing: CGFloat = 10
     private let railGray = Color.secondary.opacity(0.12)
 
+    @State private var categoryFilter = "All"
+    @State private var modelSearch = ""
+    private let matrixCategories = ["All", "Vocals", "Multi-Stem", "Instruments", "Cleanup", "Restore", "Spatial"]
+
     private var showingStep2: Bool {
         store.job.hasStep2 && store.job.matrixPipelineStep == 2
     }
@@ -1143,6 +1147,23 @@ struct AutomationMatrixStepView: View {
                 Text(statusSummary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(matrixCategories, id: \.self) { category in
+                            Button(category) { categoryFilter = category }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .tint(categoryFilter == category ? .orange : .secondary)
+                        }
+                    }
+                }
+                TextField("Filter models…", text: $modelSearch)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .frame(width: 170)
             }
 
             if store.job.selectedTracks.isEmpty {
@@ -1239,16 +1260,34 @@ struct AutomationMatrixStepView: View {
         }
     }
 
-    /// Only models the user left visible (eye open) in Settings / header menu.
+    /// Only models the user left visible (eye open) matching the Matrix category/search filter.
     private var models: [SeparationPreset] {
-        presets.filter { menuVisibility.isModelVisible($0.id) }
+        let query = modelSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return presets.filter { preset in
+            guard menuVisibility.isModelVisible(preset.id) else { return false }
+            let catOk = categoryFilter == "All" || preset.effectiveCategory == categoryFilter
+            let qOk = query.isEmpty
+                || preset.title.lowercased().contains(query)
+                || preset.expectedStems.joined(separator: " ").lowercased().contains(query)
+            return catOk && qOk
+        }
+    }
+
+    private func gridColumns(for stems: [String]) -> Int {
+        max(3, (stems.count + 1) / 2)
+    }
+
+    private func columnWidth(for model: SeparationPreset) -> CGFloat {
+        let cols = gridColumns(for: model.expectedStems)
+        if cols <= 3 { return modelW }
+        return CGFloat(cols) * iconHitSize + CGFloat(cols - 1) * gridColSpacing + 8
     }
 
     /// Full table width so horizontal scroll has real overflow to pan.
     private var tableWidth: CGFloat {
-        let n = CGFloat(models.count)
-        let dividers = max(0, n - 1) // 1pt col separators
-        return sourceColW + n * modelW + dividers + finalColW
+        let modelsTotal = models.reduce(CGFloat(0)) { $0 + columnWidth(for: $1) }
+        let dividers = max(0, CGFloat(models.count) - 1) // 1pt col separators
+        return sourceColW + modelsTotal + dividers + finalColW
     }
 
     private var headerRow: some View {
@@ -1293,7 +1332,7 @@ struct AutomationMatrixStepView: View {
             ForEach(Array(models.enumerated()), id: \.element.id) { index, model in
                 if index > 0 { colDivider(height: rowH - 16) }
                 stemGridStep1(track: track, model: model)
-                    .frame(width: modelW, height: rowH)
+                    .frame(width: columnWidth(for: model), height: rowH)
             }
 
             TextField(
@@ -1349,7 +1388,7 @@ struct AutomationMatrixStepView: View {
             ForEach(Array(models.enumerated()), id: \.element.id) { index, model in
                 if index > 0 { colDivider(height: rowH - 16) }
                 stemGridStep2(track: track, model: model)
-                    .frame(width: modelW, height: rowH)
+                    .frame(width: columnWidth(for: model), height: rowH)
                     .opacity(track.isSelected ? 1 : 0.35)
             }
 
@@ -1408,7 +1447,7 @@ struct AutomationMatrixStepView: View {
             }
             .accessibilityLabel(rating > 0 ? "\(rating) of 3 stars" : "No rating")
         }
-        .frame(width: modelW, height: headerH)
+        .frame(width: columnWidth(for: model), height: headerH)
         .help(rating > 0 ? "\(model.title) · \(rating)/3 stars" : "\(model.title) · unrated")
     }
 
@@ -1450,11 +1489,13 @@ struct AutomationMatrixStepView: View {
         identity: String,
         @ViewBuilder cell: @escaping (String) -> Content
     ) -> some View {
-        VStack(spacing: gridRowSpacing) {
+        let cols = gridColumns(for: stems)
+        let width = cols <= 3 ? modelW : CGFloat(cols) * iconHitSize + CGFloat(cols - 1) * gridColSpacing + 8
+        return VStack(spacing: gridRowSpacing) {
             ForEach(0..<2, id: \.self) { row in
                 HStack(spacing: gridColSpacing) {
-                    ForEach(0..<3, id: \.self) { col in
-                        let idx = row * 3 + col
+                    ForEach(0..<cols, id: \.self) { col in
+                        let idx = row * cols + col
                         if idx < stems.count {
                             let stem = stems[idx]
                             cell(stem)
@@ -1474,7 +1515,7 @@ struct AutomationMatrixStepView: View {
                 .id("\(identity)-row-\(row)")
             }
         }
-        .frame(width: modelW, height: rowH)
+        .frame(width: width, height: rowH)
         .id(identity)
     }
 }

@@ -158,6 +158,24 @@ def handle_request(request: BackendRequest, engine, emit_event=None) -> tuple[di
                 raise ValueError("Missing required parameter: groupID")
             return response(request.id, engine.delete_model_group_source(str(group_id))), events
 
+        if request.method == "delete_model_group":
+            group_id = request.params.get("groupID") or request.params.get("groupId") or request.params.get("id")
+            if not group_id:
+                raise ValueError("Missing required parameter: groupID")
+            return response(request.id, engine.delete_model_group(str(group_id))), events
+
+        if request.method == "clear_cache":
+            if hasattr(engine, "clear_cache"):
+                return response(request.id, engine.clear_cache()), events
+            return response(request.id, {"cleared": 0}), events
+
+        if request.method == "manual_ensemble":
+            def emit(stage: str, message: str, progress: float, runtime: dict | None = None):
+                collect_event(progress_event(request.id, stage, message, progress, runtime=runtime))
+
+            result = engine.manual_ensemble(request.params, emit)
+            return response(request.id, result), events
+
         if request.method == "render_estimate":
             preset_id = str(request.params.get("preset", "kirtan_pro"))
             explicit_model = request.params.get("modelFilename")

@@ -114,7 +114,21 @@ struct WorkspaceWidgetRailView: View {
         WidgetPanel(title: "System", systemImage: "gauge") {
             VStack(alignment: .leading, spacing: 8) {
                 StatusLine(title: "Backend", value: backend.isReady ? "Ready" : "Starting", tint: backend.isReady ? .green : .orange)
-                StatusLine(title: "Model", value: modelCacheStateText, tint: modelCacheTint)
+                HStack(spacing: 6) {
+                    StatusLine(title: "Model", value: modelCacheStateText, tint: modelCacheTint)
+                    if backend.runtimeStats?.modelHot == true && !backend.isBusy {
+                        Button {
+                            Task { await backend.clearModelCache() }
+                        } label: {
+                            Image(systemName: "eject.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .help("Unload hot model from GPU / unified memory")
+                        .accessibilityLabel("Unload hot model from GPU memory")
+                    }
+                }
                 MiniGauge(title: "CPU", detail: cpuDetail, value: backend.runtimeStats?.cpu.systemPercent ?? 0, tint: .blue)
                 // Backend process RSS only (GB numbers). Separate from whole-machine load.
                 StatusLine(title: "Backend RAM", value: backendRamDetail, tint: .green)

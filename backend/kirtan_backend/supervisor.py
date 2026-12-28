@@ -174,6 +174,8 @@ class Supervisor:
         "analyze_audio",
         "delete_model_cache_item",
         "delete_model_group_source",
+        "delete_model_group",
+        "manual_ensemble",
         "render_estimate",
         "clear_cache",
         "set_model_dir",

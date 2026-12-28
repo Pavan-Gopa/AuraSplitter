@@ -11,15 +11,18 @@ from pathlib import Path
 
 ARCHIVE = "https://codeload.github.com/Anjok07/ultimatevocalremovergui/tar.gz/refs/tags/v6.0.3"
 DIGEST = "f328790f3379370f8b4d5157e5b2acd9ecd52d49f40b02003e52ae7e96eff9e9"
+REVISION = f"{DIGEST}:v2"
 MODULES = {
     "constants.py", "inference/capabilities.py", "inference/variants.py",
     "archs/rotary_mps.py", "archs/device_ops.py", "archs/roformer/attend.py",
     "archs/roformer/bs_roformer.py", "archs/variants/bs_roformer_hyperace.py",
+    "archs/variants/scnet_masked.py",
 }
 PACKAGES = ("archs/apollo/", "archs/medleyvox/", "archs/sub_roformer/",
-            "archs/phantomsplit/", "archs/deformer/")
+            "archs/phantomsplit/", "archs/deformer/",
+            "archs/scnet/", "archs/universr/", "archs/historical_denoiser/")
 CONFIGS = ("xlance_", "bs_roformer_karaoke_3stem_", "gilliaan_bsspatialroformer_",
-           "sub_roformer_base_4stem")
+           "sub_roformer_base_4stem", "config_musdb18_scnet_xl", "scnet_masked_choirsep_exp")
 
 
 def install():
@@ -27,7 +30,7 @@ def install():
         raise RuntimeError("Run inside AuraSplitter's .venv")
     root = Path(sysconfig.get_path("purelib")) / "uvr6"
     marker = root / "aura-version"
-    if marker.exists() and marker.read_text() == DIGEST:
+    if marker.exists() and marker.read_text() == REVISION:
         return
     if len(sys.argv) > 1:
         data = Path(sys.argv[1]).read_bytes()
@@ -56,7 +59,7 @@ def install():
                 )
             target.write_bytes(source)
     (root / "__init__.py").touch()
-    marker.write_text(DIGEST)
+    marker.write_text(REVISION)
 
 
 if __name__ == "__main__":

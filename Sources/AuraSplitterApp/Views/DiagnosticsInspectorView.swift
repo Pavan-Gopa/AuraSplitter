@@ -5,6 +5,9 @@ struct DiagnosticsInspectorView: View {
     let section: SettingsDrawerSection
     @State private var deletionCandidate: ModelCacheItem?
     @State private var sourceDeletionCandidate: ModelCacheGroup?
+    @State private var groupDeletionCandidate: ModelCacheGroup?
+    @State private var modelSearch = ""
+    @State private var onlyInstalledModels = false
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -49,6 +52,28 @@ struct DiagnosticsInspectorView: View {
             }
         } message: {
             Text("Keeps the converted MLX model and config. The large source checkpoint is replaced with a tiny placeholder so the backend will not download it again.")
+        }
+        .confirmationDialog(
+            "Delete cached model?",
+            isPresented: groupDeleteConfirmationBinding,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Model", role: .destructive) {
+                guard let group = groupDeletionCandidate else { return }
+                groupDeletionCandidate = nil
+                Task {
+                    await backend.deleteModelGroup(group)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                groupDeletionCandidate = nil
+            }
+        } message: {
+            if let group = groupDeletionCandidate {
+                Text("Removes all cached files for \(group.displayName) (\(FileHelpers.formattedBytes(group.totalBytes))). You can re-download it anytime.")
+            } else {
+                Text("Removes all cached files for this model.")
+            }
         }
     }
 
@@ -187,43 +212,72 @@ struct DiagnosticsInspectorView: View {
                 .font(.caption)
 
                 if !modelCacheGroups.isEmpty {
-                    ForEach(modelCacheGroups) { group in
-                        HStack(spacing: 8) {
-                            Image(systemName: group.converted ? "checkmark.seal.fill" : "shippingbox")
-                                .foregroundStyle(group.converted ? .green : .secondary)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(group.displayName)
-                                    .font(.caption2.weight(.semibold))
-                                    .lineLimit(1)
-                                if let technicalLine = modelGroupTechnicalLine(group) {
-                                    Text(technicalLine)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        TextField("Filter models…", text: $modelSearch)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                        Toggle("Cached", isOn: $onlyInstalledModels)
+                            .toggleStyle(.button)
+                            .controlSize(.small)
+                            .tint(.orange)
+                    }
+
+                    let filteredGroups = filteredModelCacheGroups
+                    if filteredGroups.isEmpty {
+                        Text("No models match your filter")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(filteredGroups) { group in
+                            HStack(spacing: 8) {
+                                Image(systemName: group.converted ? "checkmark.seal.fill" : "shippingbox")
+                                    .foregroundStyle(group.converted ? .green : .secondary)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(group.displayName)
+                                        .font(.caption2.weight(.semibold))
                                         .lineLimit(1)
-                                }
-                                if let summary = group.summary, !summary.isEmpty {
-                                    Text(summary)
+                                    if let technicalLine = modelGroupTechnicalLine(group) {
+                                        Text(technicalLine)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    if let summary = group.summary, !summary.isEmpty {
+                                        Text(summary)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                    Text(modelGroupDetail(group))
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(2)
                                 }
-                                Text(modelGroupDetail(group))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                            }
-                            Spacer(minLength: 4)
-                            if group.canDeleteSource {
-                                Button(role: .destructive) {
-                                    sourceDeletionCandidate = group
-                                } label: {
-                                    Image(systemName: "trash")
+                                Spacer(minLength: 4)
+                                if group.canDeleteSource {
+                                    Button {
+                                        sourceDeletionCandidate = group
+                                    } label: {
+                                        Image(systemName: "scissors")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .controlSize(.small)
+                                    .foregroundStyle(.orange)
+                                    .disabled(backend.isProcessing)
+                                    .help("Trim source checkpoint and keep converted MLX model")
                                 }
-                                .buttonStyle(.borderless)
-                                .controlSize(.small)
-                                .foregroundStyle(.red)
-                                .disabled(backend.isProcessing)
-                                .help("Delete source checkpoint and keep converted MLX model")
+                                if group.effectiveCanDeleteGroup {
+                                    Button(role: .destructive) {
+                                        groupDeletionCandidate = group
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .controlSize(.small)
+                                    .foregroundStyle(.red)
+                                    .disabled(backend.isProcessing)
+                                    .help("Delete all cached files for \(group.displayName)")
+                                }
                             }
                         }
                     }
@@ -483,8 +537,31 @@ struct DiagnosticsInspectorView: View {
         )
     }
 
+    private var groupDeleteConfirmationBinding: Binding<Bool> {
+        Binding(
+            get: { groupDeletionCandidate != nil },
+            set: { isPresented in
+                if !isPresented {
+                    groupDeletionCandidate = nil
+                }
+            }
+        )
+    }
+
     private var modelCacheGroups: [ModelCacheGroup] {
         backend.modelCache?.groups ?? []
+    }
+
+    private var filteredModelCacheGroups: [ModelCacheGroup] {
+        let query = modelSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return modelCacheGroups.filter { group in
+            let installedOk = !onlyInstalledModels || group.converted || group.hasSource
+            let queryOk = query.isEmpty
+                || group.displayName.lowercased().contains(query)
+                || (group.technicalName?.lowercased().contains(query) ?? false)
+                || (group.architecture?.lowercased().contains(query) ?? false)
+            return installedOk && queryOk
+        }
     }
 
     private var legacyModelCacheItems: [ModelCacheItem] {
@@ -501,20 +578,24 @@ struct DiagnosticsInspectorView: View {
 
     private func modelGroupDetail(_ group: ModelCacheGroup) -> String {
         var parts: [String] = []
-        if group.converted {
-            parts.append("converted \(FileHelpers.formattedBytes(group.convertedBytes))")
+        if group.convertedBytes > 0 {
+            parts.append("MLX \(FileHelpers.formattedBytes(group.convertedBytes))")
+        } else if group.converted && group.totalBytes > 0 {
+            parts.append("installed \(FileHelpers.formattedBytes(group.totalBytes))")
+        } else if group.converted {
+            parts.append("ready (uses cached members)")
         } else if group.localState == "not_downloaded" {
             parts.append("not downloaded")
         } else if group.localState == "downloaded" {
             parts.append("downloaded")
         }
-        if group.hasSource {
+        if group.hasSource && group.convertedBytes > 0 {
             parts.append("source \(FileHelpers.formattedBytes(group.sourceBytes))")
         } else if group.sourceRemoved {
-            parts.append("source removed")
+            parts.append("source trimmed")
         }
-        if group.configBytes > 0 {
-            parts.append("config kept")
+        if group.configBytes > 0 && group.convertedBytes > 0 {
+            parts.append("config")
         }
         return parts.joined(separator: " · ")
     }

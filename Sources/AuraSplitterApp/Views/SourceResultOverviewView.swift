@@ -16,6 +16,7 @@ struct SourceResultOverviewView: View {
     let closeSourceAction: (BatchSourceItem) -> Void
     let compareAction: () -> Void
     let auditionAction: (URL?) -> Void
+    let ensembleAction: () -> Void
     @Binding var isDropTargeted: Bool
     var droppedURLsAction: (([URL]) -> Void)? = nil
 
@@ -32,19 +33,50 @@ struct SourceResultOverviewView: View {
 
     private var sourceColumn: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 6) {
                 columnHeader(title: "Source", systemImage: "waveform", detail: "\(selectedSourceCount)/\(sources.count) selected")
-                Button("A/B · 30 s") {
+                if sources.count > 1 {
+                    let allSelected = selectedSourceCount == sources.count
+                    Button(allSelected ? "None" : "All") {
+                        let next = !allSelected
+                        for idx in sources.indices {
+                            sources[idx].isSelectedForProcessing = next
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(backend.isBusy)
+                    .help(allSelected ? "Deselect all sources" : "Select all sources for batch processing")
+                }
+                Button("A / B") {
                     auditionAction((sources.first { previewSelection == .source($0.id) }
                         ?? sources.first { $0.isSelectedForProcessing } ?? sources.first)?.url)
                 }
+                .controlSize(.small)
                 .disabled(sources.isEmpty || backend.isBusy)
-                .help("Test two models on a short excerpt from the highlighted source.")
+                .help("Compare two models side-by-side on a short excerpt from the active source.")
             }
 
             if sources.isEmpty {
-                emptyColumnText("Drop files or choose a folder.")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 10) {
+                    Image(systemName: "waveform.badge.plus")
+                        .font(.system(size: 30, weight: .light))
+                        .foregroundStyle(isDropTargeted ? KSTheme.accent : .secondary)
+                    Text("Drop audio files or a folder here")
+                        .font(.callout.weight(.semibold))
+                    Text("WAV · FLAC · MP3 · AIFF · M4A · OGG — or use Files / Folder on the left")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(
+                            isDropTargeted ? KSTheme.accent : Color.secondary.opacity(0.18),
+                            style: StrokeStyle(lineWidth: 1.2, dash: [6])
+                        )
+                )
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(spacing: 0) {
@@ -59,8 +91,9 @@ struct SourceResultOverviewView: View {
                                 closeAction: { closeSourceAction(source) }
                             )
                             .contextMenu {
-                                Button("Compare two models · 30 s") { auditionAction(source.url) }
+                                Button("A / B Model Audition…") { auditionAction(source.url) }
                                     .disabled(backend.isBusy)
+                                Button("Reveal in Finder") { FileHelpers.reveal(path: source.url.path) }
                             }
                             Divider()
                         }
@@ -122,12 +155,23 @@ struct SourceResultOverviewView: View {
     }
 
     private var resultColumn: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
+        let count = selectedStemPaths.count
+        let suffix = count >= 2 ? " (\(count))" : ""
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
                 columnHeader(title: "Result", systemImage: "square.stack.3d.up", detail: resultDetail)
-                Button("Mix · 30 s") { auditionAction(nil) }
-                    .disabled(selectedStemPaths.count < 2 || backend.isBusy)
-                    .help("Select two or more stems to loop, mute and solo them together.")
+                Button("Compare\(suffix)") { compareAction() }
+                    .controlSize(.small)
+                    .disabled(count < 2 || backend.isBusy)
+                    .help(count < 2 ? "Check 2 or more stems to compare waveforms and spectrograms side-by-side." : "Compare \(count) selected stems visually and by ear.")
+                Button("Ensemble\(suffix)") { ensembleAction() }
+                    .controlSize(.small)
+                    .disabled(count < 2 || backend.isBusy)
+                    .help(count < 2 ? "Check 2 or more stems to blend with UVR6 spectral or waveform ensemble algorithms." : "Blend \(count) selected stems using UVR6 ensemble algorithms.")
+                Button("Mix\(suffix)") { auditionAction(nil) }
+                    .controlSize(.small)
+                    .disabled(count < 2 || backend.isBusy)
+                    .help(count < 2 ? "Check 2 or more stems to open the unity-gain Stem Mixer." : "Open \(count) selected stems in unity-gain Stem Mixer with A–B loop, phase invert, and Export.")
             }
 
             if resultGroups.isEmpty {
@@ -144,7 +188,9 @@ struct SourceResultOverviewView: View {
                                 deleteStemAction: deleteStemAction,
                                 restoreStemAction: restoreStemAction,
                                 selectedStemPaths: $selectedStemPaths,
-                                compareAction: compareAction
+                                compareAction: compareAction,
+                                mixAction: { auditionAction(nil) },
+                                ensembleAction: ensembleAction
                             )
                             Divider()
                         }
@@ -239,9 +285,17 @@ private struct BatchSourceRow: View {
             .buttonStyle(.plain)
 
             if usesPerSourcePresets {
+                let categories = ["Vocals", "Multi-Stem", "Instruments", "Cleanup", "Restore", "Spatial", "Other"]
+                let grouped = Dictionary(grouping: presets, by: \.effectiveCategory)
                 Picker("Preset", selection: $source.presetID) {
-                    ForEach(presets) { preset in
-                        Text(preset.title).tag(preset.id)
+                    ForEach(categories, id: \.self) { category in
+                        if let items = grouped[category], !items.isEmpty {
+                            Section(category) {
+                                ForEach(items) { preset in
+                                    Text(preset.title).tag(preset.id)
+                                }
+                            }
+                        }
                     }
                 }
                 .labelsHidden()
@@ -314,10 +368,12 @@ private struct ResultGroupView: View {
     let restoreStemAction: (StemFile, String) -> Void
     @Binding var selectedStemPaths: Set<String>
     let compareAction: () -> Void
+    let mixAction: () -> Void
+    let ensembleAction: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(group.sourceName)
                         .font(.callout.weight(.semibold))
@@ -331,6 +387,32 @@ private struct ResultGroupView: View {
                     }
                 }
                 Spacer()
+                if !group.files.isEmpty {
+                    let groupPaths = Set(group.files.map(\.path))
+                    let allChecked = groupPaths.isSubset(of: selectedStemPaths)
+                    Button(allChecked ? "None" : "All") {
+                        if allChecked {
+                            selectedStemPaths.subtract(groupPaths)
+                        } else {
+                            selectedStemPaths.formUnion(groupPaths)
+                        }
+                    }
+                    .controlSize(.mini)
+                    .help(allChecked ? "Uncheck all stems in this group" : "Check all \(group.files.count) stems for Mix, Compare, or Ensemble")
+
+                    if let firstPath = group.files.first?.path {
+                        Button {
+                            let folder = URL(fileURLWithPath: firstPath).deletingLastPathComponent().path
+                            FileHelpers.reveal(path: folder)
+                        } label: {
+                            Image(systemName: "folder")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .help("Reveal stems folder in Finder")
+                    }
+                }
                 Text("\(group.files.count) stems")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -344,6 +426,8 @@ private struct ResultGroupView: View {
                         isActive: previewSelection == .result(stem.path),
                         selectedStemPaths: $selectedStemPaths,
                         compareAction: compareAction,
+                        mixAction: mixAction,
+                        ensembleAction: ensembleAction,
                         previewAction: { previewStemAction(stem) },
                         deleteAction: { deleteStemAction(stem) },
                         restoreAction: { restoreStemAction(stem, $0) }
@@ -361,6 +445,8 @@ private struct ResultStemRow: View {
     let isActive: Bool
     @Binding var selectedStemPaths: Set<String>
     let compareAction: () -> Void
+    let mixAction: () -> Void
+    let ensembleAction: () -> Void
     let previewAction: () -> Void
     let deleteAction: () -> Void
     let restoreAction: (String) -> Void
@@ -373,6 +459,8 @@ private struct ResultStemRow: View {
         isActive: Bool,
         selectedStemPaths: Binding<Set<String>>,
         compareAction: @escaping () -> Void,
+        mixAction: @escaping () -> Void,
+        ensembleAction: @escaping () -> Void,
         previewAction: @escaping () -> Void,
         deleteAction: @escaping () -> Void,
         restoreAction: @escaping (String) -> Void
@@ -382,6 +470,8 @@ private struct ResultStemRow: View {
         self.isActive = isActive
         self._selectedStemPaths = selectedStemPaths
         self.compareAction = compareAction
+        self.mixAction = mixAction
+        self.ensembleAction = ensembleAction
         self.previewAction = previewAction
         self.deleteAction = deleteAction
         self.restoreAction = restoreAction
@@ -442,20 +532,35 @@ private struct ResultStemRow: View {
         .padding(.vertical, 8)
         .background(isActive ? Color.orange.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: KSTheme.radiusSM))
         .contextMenu {
-            Menu("Restore a copy with Apollo") {
-                Button("Vocal Enhancer v2") { restoreAction("apollo_v2") }
-                Button("Universal") { restoreAction("apollo_universal") }
-                Button("MP3 Restoration") { restoreAction("apollo_mp3") }
-                Button("Vocal Enhancer v1") { restoreAction("apollo_v1") }
+            Menu("Restore / Enhance Copy") {
+                Section("Apollo Restoration") {
+                    Button("Apollo · Vocal Enhancer v2") { restoreAction("apollo_v2") }
+                    Button("Apollo · Universal") { restoreAction("apollo_universal") }
+                    Button("Apollo · MP3 Restoration") { restoreAction("apollo_mp3") }
+                    Button("Apollo · Vocal Enhancer v1") { restoreAction("apollo_v1") }
+                }
+                Section("UniverSR 48 kHz Upscaler") {
+                    Button("UniverSR · Audio 48 kHz") { restoreAction("universr_audio") }
+                    Button("UniverSR · Speech 48 kHz") { restoreAction("universr_speech") }
+                }
+                Section("Archival Cleanup") {
+                    Button("Historical Denoiser 22 kHz") { restoreAction("historical_denoiser") }
+                }
             }
             Divider()
             if selectedStemPaths.count >= 2 {
+                Button(action: ensembleAction) {
+                    Label("Ensemble Selected (\(selectedStemPaths.count))…", systemImage: "square.stack.3d.up.fill")
+                }
+                Button(action: mixAction) {
+                    Label("Mix & Export Selected (\(selectedStemPaths.count))…", systemImage: "slider.horizontal.3")
+                }
                 Button(action: compareAction) {
                     Label("Compare Selected (\(selectedStemPaths.count))", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
                 }
             } else {
                 Button(action: compareAction) {
-                    Label("Compare (Select 2+ stems)", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                    Label("Select 2+ stems to Ensemble / Mix / Compare", systemImage: "square.stack.3d.up")
                 }
                 .disabled(true)
             }

@@ -20,14 +20,117 @@ from kirtan_backend.roformer_quality import stride_seconds
 
 def test_quality_presets_have_unique_names_and_hashes():
     entries = [item for item in MODEL_PACK_BY_ID.values() if item.model_type == "Quality"]
-    assert len(entries) == len({item.filename for item in entries}) == 30
+    assert len(entries) == len({item.filename for item in entries}) == 35
+    valid_categories = {"Vocals", "Multi-Stem", "Instruments", "Cleanup", "Restore", "Spatial"}
     for item in entries:
-        assert PRESETS[item.id].to_dict()["qualityRunner"] == item.architecture
+        preset_dict = PRESETS[item.id].to_dict()
+        assert preset_dict["qualityRunner"] == item.architecture
+        assert preset_dict["category"] in valid_categories
+        assert preset_dict.get("licenseBadge")
         assert PRESETS[item.id].expected_stems == item.expected_stems
         for asset in item.assets:
             assert asset.url.startswith("https://")
             assert len(bytes.fromhex(ASSETS[asset.filename]["sha256"])) == 32
             assert ASSETS[asset.filename]["size"] > 0
+
+
+def test_quality_cache_stays_hot_across_runtime_tweaks(tmp_path):
+    engine = MlxSeparatorEngine(str(tmp_path))
+    ap_a = SeparationJob("a", "b", "apollo_model_v2.ckpt", "apollo_v2",
+                         quality=QualityOptions(overlap="model", wet=75, cutoff=0))
+    ap_b = SeparationJob("a", "b", "apollo_model_v2.ckpt", "apollo_v2",
+                         quality=QualityOptions(overlap="factor", wet=40, cutoff=14000))
+    assert engine._separator_fingerprint(ap_a) == engine._separator_fingerprint(ap_b)
+
+    ens_a = SeparationJob("a", "b", "Aura-Ensemble.mix", "aura_vocal_ensemble",
+                          quality=QualityOptions(method="average", weights=(5, 5, 0)))
+    ens_b = SeparationJob("a", "b", "Aura-Ensemble.mix", "aura_vocal_ensemble",
+                          quality=QualityOptions(method="maximum", weights=(8, 2, 0)))
+    ens_c = SeparationJob("a", "b", "Aura-Ensemble.mix", "aura_vocal_ensemble",
+                          quality=QualityOptions(method="median", weights=(5, 5, 5)))
+    assert engine._separator_fingerprint(ens_a) == engine._separator_fingerprint(ens_b)
+    assert engine._separator_fingerprint(ens_a) != engine._separator_fingerprint(ens_c)
+
+
+def test_list_models_preserves_quality_models_under_app_limit(tmp_path):
+    engine = MlxSeparatorEngine(str(tmp_path))
+    models = engine.list_models(limit=120)
+    quality_files = {item.filename for item in MODEL_PACK_BY_ID.values() if item.model_type == "Quality"}
+    returned_files = {m["filename"] for m in models}
+    assert quality_files.issubset(returned_files)
+    assert "bs_roformer_voc_hyperacev2.ckpt" in returned_files
+
+
+def test_delete_model_group_removes_checkpoint_and_mismatched_config(tmp_path):
+    from kirtan_backend.runtime import delete_model_group, model_cache
+
+    ckpt = tmp_path / "dereverb_room_anvuew_sdr_13.7432.ckpt"
+    cfg = tmp_path / "dereverb_room_anvuew.yaml"
+    json_ckpt = tmp_path / "vocals_238.pth"
+    json_cfg = tmp_path / "vocals_238.json"
+    for f in (ckpt, cfg, json_ckpt, json_cfg):
+        f.write_bytes(b"0" * 2048)
+
+    cache = model_cache(str(tmp_path))
+    by_id = {g["id"]: g for g in cache["groups"]}
+    room = by_id["dereverb_room_anvuew_sdr_13.7432"]
+    assert room["localState"] == "installed"
+    assert room["canDeleteGroup"] is True
+    assert room["configPath"] == str(cfg)
+
+    mv = by_id["vocals_238"]
+    assert mv["localState"] == "installed"
+    assert mv["configPath"] == str(json_cfg)
+
+    res = delete_model_group(str(tmp_path), "dereverb_room_anvuew_sdr_13.7432")
+    assert not ckpt.exists() and not cfg.exists()
+    assert set(res["deleted"]["filenames"]) == {ckpt.name, cfg.name}
+
+
+@pytest.mark.parametrize("method,expected", [
+    ("average", 2.25),
+    ("average_spec", 2.25),
+    ("minimum", 1.0),
+    ("median", 2.0),
+    ("maximum", 4.0),
+    ("median_wave", 2.0),
+])
+def test_all_ensemble_methods(method, expected):
+    x = np.random.default_rng(37).normal(0, 0.02, (2, 8231)).astype("float32")
+    result = quality_audio.combine([x, x * 2, x * 4], method, [1, 2, 1])
+    assert result.dtype == np.float32
+    np.testing.assert_allclose(result, expected * x, atol=1e-5)
+
+
+def test_manual_ensemble_engine_end_to_end(tmp_path):
+    engine = MlxSeparatorEngine(str(tmp_path / "models"))
+    sr = 44100
+    t = np.linspace(0, 1.0, sr, endpoint=False, dtype=np.float32)
+    base = np.stack([0.15 * np.sin(2 * np.pi * 440 * t), 0.15 * np.cos(2 * np.pi * 440 * t)], axis=1)
+    a = tmp_path / "Song_(Vocals)_ModelA.wav"
+    b = tmp_path / "Song_(Vocals)_ModelB.wav"
+    c = tmp_path / "Song_(Vocals)_ModelC.wav"
+    sf.write(a, base, sr, subtype="FLOAT")
+    sf.write(b, base * 2.0, sr, subtype="FLOAT")
+    sf.write(c, base * 3.0, sr, subtype="FLOAT")
+
+    out_dir = tmp_path / "out"
+    res = engine.manual_ensemble(
+        {
+            "inputPaths": [str(a), str(b), str(c)],
+            "weights": [1, 2, 1],
+            "method": "median",
+            "outputDir": str(out_dir),
+            "outputName": "Song",
+            "outputFormat": "WAV",
+        },
+        lambda *args: None,
+    )
+    assert len(res["files"]) == 1
+    out_file = res["files"][0]["path"]
+    rendered, out_sr = sf.read(out_file, dtype="float32")
+    assert out_sr == sr
+    np.testing.assert_allclose(rendered, base * 2.0, atol=1e-4)
 
 
 def test_legacy_and_factor_have_different_caches(tmp_path):

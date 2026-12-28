@@ -91,6 +91,7 @@ struct ModelCacheGroup: Identifiable, Codable, Equatable {
     let hasSource: Bool
     let sourceRemoved: Bool
     let canDeleteSource: Bool
+    var canDeleteGroup: Bool? = nil
     let totalBytes: Int
     let sourceBytes: Int
     let convertedBytes: Int
@@ -100,4 +101,8 @@ struct ModelCacheGroup: Identifiable, Codable, Equatable {
     let configPath: String?
     var usageCount: Int? = nil
     let files: [ModelCacheItem]
+
+    var effectiveCanDeleteGroup: Bool {
+        canDeleteGroup ?? (totalBytes > 0 && (converted || hasSource || !files.isEmpty))
+    }
 }
