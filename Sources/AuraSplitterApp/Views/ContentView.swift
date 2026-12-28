@@ -5,10 +5,12 @@ struct ContentView: View {
     @StateObject private var audioPreviewPlayer: AudioPreviewPlayer
     @StateObject private var processPresetStore = ProcessSettingsPresetStore()
     @ObservedObject private var menuVisibility = MenuVisibilityStore.shared
+    @ObservedObject private var exchangeInbox = LokExchangeInbox.shared
     @StateObject private var preview: PreviewStore
 
     @State private var sources: [BatchSourceItem] = []
     @State private var outputDirectory: URL?
+    @State private var activeExchangeSession: LokExchangeSession?
     @State private var settings = SeparationSettings()
     @State private var modelRatings: [String: Int] = (UserDefaults.standard.dictionary(forKey: "KirtanSplitter.modelRatings") as? [String: Int]) ?? [:]
     @State private var selectedModelIDs: Set<String> = ["kirtan_pro"]
@@ -22,6 +24,10 @@ struct ContentView: View {
     @State private var didInitializeLayout = false
     @State private var batchProcessingTask: Task<Void, Never>?
     @State private var isShowingAutomation = false
+    @State private var activeAutomationExchangeSession: LokExchangeSession?
+    @State private var automationSheetNonce = UUID()
+    @State private var lokExchangeVerifyTask: Task<Void, Never>?
+    @State private var didLoadInitialCatalog = false
 
     init() {
         let be = BackendClient()
@@ -107,6 +113,10 @@ struct ContentView: View {
                 UpdateService.shared.unsavedWorkProvider = { [self] in
                     unsavedWorkReasons()
                 }
+                drainLokExchangeInbox()
+            }
+            .onChange(of: exchangeInbox.pendingURLs) { _ in
+                drainLokExchangeInbox()
             }
 
             if let message = backend.modelSetupMessage {
@@ -136,13 +146,19 @@ struct ContentView: View {
                 processPresetID: selectedProcessPresetID,
                 processSettings: settings,
                 modelRatings: modelRatings,
+                exchangeSession: activeAutomationExchangeSession,
                 onProcessPresetChange: { presetID in
                     // Keep main header process dropdown in sync with Matrix choice.
                     selectedProcessPresetID = presetID
                     applyProcessPreset(presetID)
                 },
-                onClose: { isShowingAutomation = false }
+                onReturnToHostApp: { activateHostLOKLive() },
+                onClose: {
+                    isShowingAutomation = false
+                    activeAutomationExchangeSession = nil
+                }
             )
+            .id(automationSheetNonce)
         }
         .task {
             isSettingsSidebarOpen = false
@@ -248,7 +264,11 @@ struct ContentView: View {
                 chooseFilesAction: loadInputFiles,
                 chooseFolderAction: loadInputFolder,
                 droppedURLsAction: handleDroppedURLs,
-                automationAction: { isShowingAutomation = true }
+                automationAction: {
+                    activeAutomationExchangeSession = nil
+                    automationSheetNonce = UUID()
+                    isShowingAutomation = true
+                }
             )
             .frame(width: WorkspaceLayoutMetrics.widgetRailWidth)
 
@@ -278,6 +298,7 @@ struct ContentView: View {
         do {
             try await backend.start()
             await backend.loadInitialData()
+            didLoadInitialCatalog = true
             analyzeLoadedSources()
         } catch {
             backend.errorMessage = error.localizedDescription
@@ -335,7 +356,7 @@ struct ContentView: View {
     }
 
     private var renderEstimateRefreshKey: String {
-        guard backend.isReady, let source = renderEstimateSource else {
+        guard didLoadInitialCatalog, backend.isReady, let source = renderEstimateSource else {
             return "not-ready"
         }
         let durationKey = source.analysis.map { String(format: "%.2f", $0.durationSeconds) } ?? "duration-pending"
@@ -442,7 +463,7 @@ struct ContentView: View {
 
     @MainActor
     private func refreshRenderEstimate() async {
-        guard backend.isReady, !backend.isBusy, let source = renderEstimateSource else {
+        guard didLoadInitialCatalog, backend.isReady, !backend.isBusy, let source = renderEstimateSource else {
             if sources.isEmpty {
                 backend.renderEstimate = nil
             }
@@ -486,6 +507,14 @@ struct ContentView: View {
 
     private func handleDroppedURLs(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
+        if let exchangeURL = urls.first(where: { $0.pathExtension.lowercased() == "lokexchange" }) {
+            let accessed = exchangeURL.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { exchangeURL.stopAccessingSecurityScopedResource() }
+            }
+            loadLokExchange(from: exchangeURL)
+            return
+        }
         var files: [URL] = []
         for url in urls {
             // Security-scoped access for files dropped from Finder.
@@ -513,8 +542,12 @@ struct ContentView: View {
         return ["wav", "wave", "flac", "mp3", "aiff", "aif", "m4a", "caf", "ogg", "opus"].contains(ext)
     }
 
-    private func replaceSources(with nextSources: [BatchSourceItem]) {
+    private func replaceSources(with nextSources: [BatchSourceItem], exchangeSession: LokExchangeSession? = nil) {
         audioPreviewPlayer.stop()
+        activeExchangeSession = exchangeSession
+        if exchangeSession == nil {
+            // Preserve user-chosen folder for ad-hoc batches; Mix Exchange sets its own outputs folder.
+        }
         sources = nextSources
         resultGroups = []
         preview.resultCache.removeAll()
@@ -554,7 +587,7 @@ struct ContentView: View {
 
     private func analyzeLoadedSources() {
         // Spectrogram scanning is opt-in: skip entirely while the preview pane is closed.
-        guard preview.isPaneEnabled, backend.isReady, !sources.isEmpty else { return }
+        guard didLoadInitialCatalog, preview.isPaneEnabled, backend.isReady, !sources.isEmpty else { return }
         let ids = sources.map(\.id)
         Task {
             for id in ids {
@@ -762,6 +795,9 @@ struct ContentView: View {
 
                     var sourceSettings = settings
                     sourceSettings.presetID = modelID
+                    if activeExchangeSession != nil {
+                        sourceSettings.outputFormat = "WAV"
+                    }
 
                     do {
                         let nextSummary = try await backend.separate(
@@ -789,7 +825,91 @@ struct ContentView: View {
 
             await MainActor.run {
                 batchProcessingTask = nil
+                finalizeActiveLokExchangeIfNeeded()
             }
+        }
+    }
+
+    private func drainLokExchangeInbox() {
+        while let url = exchangeInbox.dequeueNext() {
+            loadLokExchange(from: url)
+        }
+    }
+
+    private func loadLokExchange(from manifestURL: URL) {
+        lokExchangeVerifyTask?.cancel()
+        do {
+            // Skip synchronous multi-GB SHA-256 reads on MainActor so Matrix appears immediately;
+            // verify digests in the background right after opening.
+            let session = try LokExchangeSession.open(manifestURL: manifestURL, verifySourceHashes: false)
+            let orderedURLs = session.manifest.sourceTracks
+                .sorted(by: { $0.slotIndex < $1.slotIndex })
+                .compactMap { session.sourceFileURLs[$0.sourceTrackID] }
+            let nextSources = BatchWorkspace.makeSources(from: orderedURLs, defaultPresetID: settings.presetID)
+            outputDirectory = session.outputDirectory
+            replaceSources(with: nextSources, exchangeSession: session)
+
+            // Jump straight to Automation → Matrix with Step 1 (I/O) & Step 2 (Regions) skipped.
+            activeAutomationExchangeSession = session
+            automationSheetNonce = UUID()
+            isShowingAutomation = true
+
+            let be = backend
+            lokExchangeVerifyTask = Task { @MainActor in
+                do {
+                    try await Task.detached(priority: .utility) {
+                        try LokExchangeSession.verifySourceHashes(for: session)
+                    }.value
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    be.errorMessage = "Mix Exchange source integrity check failed: \(error.localizedDescription)"
+                }
+            }
+        } catch {
+            backend.errorMessage = "Could not open Mix Exchange manifest: \(error.localizedDescription)"
+        }
+    }
+
+    private func activateHostLOKLive() {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.loklive.app").first
+            ?? NSWorkspace.shared.runningApplications.first { app in
+                let name = app.localizedName ?? ""
+                let bundle = app.bundleURL?.lastPathComponent ?? ""
+                return name == "LØK Live" || bundle == "LØK Live.app"
+            }
+        running?.activate(options: [.activateAllWindows])
+    }
+
+    private func finalizeActiveLokExchangeIfNeeded() {
+        guard let session = activeExchangeSession else { return }
+        do {
+            var placements: [LokExchangeStemPlacement] = []
+            for track in session.manifest.sourceTracks {
+                guard let sourceURL = session.sourceFileURLs[track.sourceTrackID],
+                      let group = resultGroups.first(where: { $0.sourceURL == sourceURL }) else {
+                    continue
+                }
+                for stem in group.files {
+                    let stemURL = URL(fileURLWithPath: stem.path)
+                    guard stemURL.pathExtension.lowercased() == "wav" else { continue }
+                    guard !LokExchangeStemPlacement.isIntermediateStep1Path(stemURL.path) else { continue }
+                    let mapped = try session.buildPlacements(
+                        forSourceTrackID: track.sourceTrackID,
+                        stemKind: stem.stem,
+                        stemName: stem.displayName,
+                        outputWAVURL: stemURL,
+                        stage: "final",
+                        isFinal: true
+                    )
+                    placements.append(contentsOf: mapped)
+                }
+            }
+            guard !placements.isEmpty else { return }
+            _ = try session.writingPlacements(placements)
+        } catch {
+            backend.errorMessage = "Could not finalize Mix Exchange outputs: \(error.localizedDescription)"
         }
     }
 

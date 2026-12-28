@@ -253,7 +253,17 @@ final class AutomationProcessRunner {
                             let dest = outputDir.appendingPathComponent(fileName)
                             try Self.publishSafely(from: src, to: dest)
                             let key = Self.step1Key(trackID: track.id, modelID: pair.modelID, stem: pair.stem)
-                            markProduced(store, key: key, path: dest.path, title: fileName, unitStartedAt: unitStartedAt)
+                            markProduced(store, key: key, path: dest.path, title: fileName, unitStartedAt: unitStartedAt,
+                                output: AutomationProducedOutput(
+                                    sourceTrackID: track.id,
+                                    sourceURL: track.sourceURL,
+                                    stemKind: pair.stem,
+                                    stemName: "\(track.shortOutputName) · \(AutomationNaming.stemRoleShortLabel(pair.stem))",
+                                    outputURL: dest,
+                                    stage: "final",
+                                    isFinal: true
+                                )
+                            )
                             continue
                         }
 
@@ -273,7 +283,7 @@ final class AutomationProcessRunner {
                                 && Self.normalizeStem($0.fromStem) == Self.normalizeStem(pair.stem)
                         }
 
-                        if let fr = furtherRow {
+                        if furtherRow != nil {
                             let destName = saveStep1
                                 ? uniqueName(
                                     preferred: AutomationNaming.sanitize(display) + ".wav",
@@ -295,19 +305,40 @@ final class AutomationProcessRunner {
                             )
                             if saveStep1 {
                                 let archKey = Self.step1ArchiveKey(parentID: track.id, modelID: pair.modelID, stem: pair.stem)
-                                markProduced(store, key: archKey, path: dest.path, title: "Step 1/\(destName)", unitStartedAt: unitStartedAt)
+                                markProduced(store, key: archKey, path: dest.path, title: "Step 1/\(destName)", unitStartedAt: unitStartedAt,
+                                    output: AutomationProducedOutput(
+                                        sourceTrackID: track.id,
+                                        sourceURL: track.sourceURL,
+                                        stemKind: pair.stem,
+                                        stemName: display,
+                                        outputURL: dest,
+                                        stage: "step1",
+                                        isFinal: false
+                                    )
+                                )
                             }
                             markStep1Done(store, parentTrackID: track.id, modelID: pair.modelID, stem: pair.stem, unitStartedAt: unitStartedAt)
                         } else {
                             let s2 = passRow
                             let destName = s2.map { Self.finalPassthroughName($0) }
                                 ?? (AutomationNaming.sanitize(display) + ".wav")
-                            let passthroughDir = saveStep1 ? intermediateDir : finalsDir
+                            let keepStep1Subfolder = saveStep1 && !store.isExchangeMode
+                            let passthroughDir = keepStep1Subfolder ? intermediateDir : finalsDir
                             let dest = passthroughDir.appendingPathComponent(destName)
                             try Self.publishSafely(from: src, to: dest)
                             let passKey = Self.passthroughKey(trackID: track.id, modelID: pair.modelID, stem: pair.stem)
-                            let listTitle = saveStep1 ? "Step 1/\(destName)" : destName
-                            markProduced(store, key: passKey, path: dest.path, title: listTitle, unitStartedAt: unitStartedAt)
+                            let listTitle = keepStep1Subfolder ? "Step 1/\(destName)" : destName
+                            markProduced(store, key: passKey, path: dest.path, title: listTitle, unitStartedAt: unitStartedAt,
+                                output: AutomationProducedOutput(
+                                    sourceTrackID: track.id,
+                                    sourceURL: track.sourceURL,
+                                    stemKind: pair.stem,
+                                    stemName: s2?.shortOutputName ?? display,
+                                    outputURL: dest,
+                                    stage: "final",
+                                    isFinal: true
+                                )
+                            )
                             exportedPassthroughKeys.insert(passKey)
                             store.runProgress.currentMessage = "Ready · \(listTitle)"
                         }
@@ -469,8 +500,19 @@ final class AutomationProcessRunner {
                             let dest = finalsDir.appendingPathComponent(fileName)
                             try Self.publishSafely(from: src, to: dest)
                             let listTitle = saveStep1 ? "Step 2/\(fileName)" : fileName
+                            let parentURL = step1Tracks.first(where: { $0.id == s2.parentTrackID })?.sourceURL ?? inputURL
                             let key = Self.step2Key(s2ID: s2.id, modelID: modelID, stem: stem)
-                            markProduced(store, key: key, path: dest.path, title: listTitle, unitStartedAt: unitStartedAt)
+                            markProduced(store, key: key, path: dest.path, title: listTitle, unitStartedAt: unitStartedAt,
+                                output: AutomationProducedOutput(
+                                    sourceTrackID: s2.parentTrackID,
+                                    sourceURL: parentURL,
+                                    stemKind: stem,
+                                    stemName: "\(s2.shortOutputName) · \(AutomationNaming.stemRoleShortLabel(stem))",
+                                    outputURL: dest,
+                                    stage: "final",
+                                    isFinal: true
+                                )
+                            )
                             producedForThisRow += 1
                         }
                         bump(store, success: true)
@@ -666,12 +708,16 @@ final class AutomationProcessRunner {
         key: String,
         path: String,
         title: String,
-        unitStartedAt: Date? = nil
+        unitStartedAt: Date? = nil,
+        output: AutomationProducedOutput? = nil
     ) {
         guard FileManager.default.fileExists(atPath: path) else {
             return
         }
         store.runProgress.producedFiles.append(path)
+        if let output {
+            store.runProgress.producedOutputs.append(output)
+        }
         let bare = title.hasSuffix(".wav") ? title : title + ".wav"
         let now = Date()
         if let idx = store.runProgress.items.firstIndex(where: {

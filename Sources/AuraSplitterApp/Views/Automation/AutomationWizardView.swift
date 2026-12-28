@@ -11,6 +11,7 @@ struct AutomationWizardView: View {
     var modelRatings: [String: Int]
     /// Sync process preset back to the main app header when changed in Matrix.
     var onProcessPresetChange: ((String) -> Void)?
+    var onReturnToHostApp: (() -> Void)?
     let onClose: () -> Void
 
     init(
@@ -19,7 +20,9 @@ struct AutomationWizardView: View {
         processPresetID: String,
         processSettings: SeparationSettings,
         modelRatings: [String: Int] = [:],
+        exchangeSession: LokExchangeSession? = nil,
         onProcessPresetChange: ((String) -> Void)? = nil,
+        onReturnToHostApp: (() -> Void)? = nil,
         onClose: @escaping () -> Void
     ) {
         self.backend = backend
@@ -27,7 +30,8 @@ struct AutomationWizardView: View {
         _store = StateObject(
             wrappedValue: AutomationWizardStore(
                 processPresetID: processPresetID,
-                processSettings: processSettings
+                processSettings: processSettings,
+                exchangeSession: exchangeSession
             )
         )
         // ContentView passes live ratings; fall back to UserDefaults if empty.
@@ -38,6 +42,7 @@ struct AutomationWizardView: View {
             self.modelRatings = modelRatings
         }
         self.onProcessPresetChange = onProcessPresetChange
+        self.onReturnToHostApp = onReturnToHostApp
         self.onClose = onClose
     }
 
@@ -72,6 +77,15 @@ struct AutomationWizardView: View {
                 collapseMatrixFullscreen(animated: false)
             }
         }
+        .onChange(of: store.runProgress.phase) { phase in
+            if phase == .completed, store.isExchangeMode {
+                do {
+                    _ = try store.emitExchangeResultIfNeeded()
+                } catch {
+                    store.stepError = "Could not export LØK Exchange manifest: \(error.localizedDescription)"
+                }
+            }
+        }
     }
 
     // MARK: - Chrome
@@ -79,14 +93,18 @@ struct AutomationWizardView: View {
     private var header: some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Automation")
+                Text(store.isExchangeMode ? "Automation · LØK Live" : "Automation")
                     .font(.title2.weight(.semibold))
-                Text("Input/Output → Regions → Matrix → Ready MIX")
+                Text(store.isExchangeMode
+                     ? "Select stems & model presets → Process → stems return straight to LØK Live"
+                     : "Input/Output → Regions → Matrix → Ready MIX")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            stepIndicator
+            if !store.isExchangeMode {
+                stepIndicator
+            }
             if store.step == .matrix {
                 Button {
                     toggleMatrixFullscreen()
@@ -101,7 +119,7 @@ struct AutomationWizardView: View {
                 .help(isMatrixFullscreen ? "Exit full screen" : "Expand Matrix to full screen")
             }
             Button {
-                onClose()
+                finishAndClose()
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.title2)
@@ -109,10 +127,25 @@ struct AutomationWizardView: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .help("Close")
+            .help(store.isExchangeMode ? "Close & return stems to LØK Live" : "Close")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
+    }
+
+    private func finishAndClose() {
+        let didCompleteExchange = store.isExchangeMode && store.runProgress.phase == .completed
+        if didCompleteExchange {
+            do {
+                _ = try store.emitExchangeResultIfNeeded()
+            } catch {
+                store.stepError = "Could not write LØK Exchange result: \(error.localizedDescription)"
+            }
+        }
+        onClose()
+        if didCompleteExchange {
+            onReturnToHostApp?()
+        }
     }
 
     private var stepIndicator: some View {
@@ -221,17 +254,23 @@ struct AutomationWizardView: View {
                     }
                     .buttonStyle(.bordered)
                     .help("Return to the stem matrix")
-                    Button("Done") {
-                        revealAutomationOutputsInFinder()
-                        store.runProgress = AutomationRunProgress()
-                        store.stepError = nil
+                    Button(store.isExchangeMode ? "Done · Return to LØK Live" : "Done") {
+                        if store.isExchangeMode {
+                            finishAndClose()
+                        } else {
+                            revealAutomationOutputsInFinder()
+                            store.runProgress = AutomationRunProgress()
+                            store.stepError = nil
+                        }
                     }
                     .buttonStyle(ProminentActionButtonStyle(tint: KSTheme.accent, verticalPadding: 6, horizontalPadding: 14))
-                    .help("Reveal created files in Finder")
+                    .help(store.isExchangeMode ? "Close Automation and import stems into LØK Live" : "Reveal created files in Finder")
                 }
             } else {
-                Button("Back") { store.goBack() }
-                    .disabled(!store.canGoBack || store.isProcessing)
+                if !store.isExchangeMode {
+                    Button("Back") { store.goBack() }
+                        .disabled(!store.canGoBack || store.isProcessing)
+                }
                 if store.step == .matrix {
                     Button("Process") {
                         store.startProcess(backend: backend, processPresetStore: processPresetStore)
@@ -1085,7 +1124,7 @@ struct AutomationMatrixStepView: View {
                      : "scroll · ⌘+scroll horizontal · Add Step for 2nd pass")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
-                if store.job.hasStep2 {
+                if store.job.hasStep2 && !store.isExchangeMode {
                     Toggle(isOn: Binding(
                         get: { store.job.saveStep1Outputs },
                         set: { store.setSaveStep1Outputs($0) }

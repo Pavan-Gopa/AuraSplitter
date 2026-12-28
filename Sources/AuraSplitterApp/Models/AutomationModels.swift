@@ -540,6 +540,16 @@ struct AutomationProgressItem: Identifiable, Equatable {
     }
 }
 
+struct AutomationProducedOutput: Equatable, Codable, Sendable {
+    var sourceTrackID: UUID
+    var sourceURL: URL
+    var stemKind: String
+    var stemName: String
+    var outputURL: URL
+    var stage: String
+    var isFinal: Bool
+}
+
 struct AutomationRunProgress: Equatable {
     var phase: AutomationRunPhase = .idle
     var completedUnits: Int = 0
@@ -551,6 +561,7 @@ struct AutomationRunProgress: Equatable {
     var headline: String = ""
     var errors: [String] = []
     var producedFiles: [String] = []
+    var producedOutputs: [AutomationProducedOutput] = []
     /// Checklist of planned outputs (green ticks as each file lands).
     var items: [AutomationProgressItem] = []
     /// Wall-clock start of this automation session.

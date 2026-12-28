@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Update system: dynamic tray menu + periodic checks.
         refreshStatusMenu()
+        UpdateNotificationDelegate.shared.configure()
         UpdateService.shared.startAutoChecks()
         observeUpdateState()
     }
@@ -237,6 +238,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
     }
+
+    func application(_ sender: NSApplication, open urls: [URL]) {
+        let accepted = LokExchangeInbox.shared.enqueueOpenedURLs(urls)
+        if !accepted.isEmpty {
+            showApp()
+        }
+    }
 }
 
 extension AppDelegate: NSWindowDelegate {
@@ -252,7 +260,7 @@ struct AuraSplitterApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup {
+        Window("AuraSplitter", id: "main") {
             ContentView()
                 .environmentObject(UpdateService.shared)
         }

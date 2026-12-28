@@ -57,19 +57,28 @@ struct WorkspaceWidgetRailView: View {
 
                 if let automationAction {
                     Button(action: automationAction) {
-                        Label("Automation", systemImage: "gearshape.2.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(
-                        ProminentActionButtonStyle(
-                            tint: KSTheme.accent,
-                            verticalPadding: 7,
-                            horizontalPadding: 10,
-                            cornerRadius: 8
+                        HStack(spacing: 6) {
+                            Image(systemName: "gearshape.2.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("Automation")
+                                .font(.system(size: 13, weight: .semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(Color.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(KSTheme.accent)
                         )
-                    )
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(backend.isBusy ? 0.5 : 1.0)
                     .disabled(backend.isBusy)
                     .help("Batch cut regions, multi-model stems, export Ready MIX")
+                    .accessibilityLabel("Automation")
                 }
             }
             .padding(9)

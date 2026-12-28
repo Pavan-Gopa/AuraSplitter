@@ -8,6 +8,9 @@ final class AutomationWizardStore: ObservableObject {
     @Published var job: AutomationJob
     @Published var runProgress = AutomationRunProgress()
     @Published var stepError: String?
+    @Published var isExchangeMode: Bool = false
+    @Published var didEmitExchangeResult: Bool = false
+    private(set) var exchangeSession: LokExchangeSession?
     /// Expected roles supplied by the backend preset catalog. Until a catalog
     /// is registered, existing selections remain usable; a supplied catalog
     /// (including an empty one) is authoritative.
@@ -15,7 +18,8 @@ final class AutomationWizardStore: ObservableObject {
 
     init(
         processPresetID: String = ProcessSettingsPreset.defaultPresetID,
-        processSettings: SeparationSettings = SeparationSettings()
+        processSettings: SeparationSettings = SeparationSettings(),
+        exchangeSession: LokExchangeSession? = nil
     ) {
         job = AutomationJob(
             sourceFolderPath: nil,
@@ -25,12 +29,85 @@ final class AutomationWizardStore: ObservableObject {
             processSettings: ProcessSettingsSnapshot(settings: processSettings),
             regionEditorTrackID: nil
         )
+        if let exchangeSession {
+            loadExchangeSession(exchangeSession)
+        }
+    }
+
+    /// Configures the Automation wizard in locked Matrix-only Mix Exchange mode from LØK Live,
+    /// skipping the Input/Output and Regions steps and routing outputs back into the take exchange folder.
+    func loadExchangeSession(_ session: LokExchangeSession) {
+        isExchangeMode = true
+        exchangeSession = session
+        didEmitExchangeResult = false
+        step = .matrix
+        stepError = nil
+        runProgress = AutomationRunProgress()
+
+        let sampleRate = session.manifest.sampleRate > 0 ? session.manifest.sampleRate : 48_000.0
+        let zones: [AutomationTimeRange] = session.manifest.exclusionZones.compactMap { z in
+            let s = Double(z.start48) / sampleRate
+            let e = Double(z.end48) / sampleRate
+            let range = AutomationTimeRange(start: s, end: e)
+            return range.isValid ? range : nil
+        }
+
+        let orderedSources = session.manifest.sourceTracks.sorted { $0.slotIndex < $1.slotIndex }
+        let loadedTracks: [AutomationTrackPlan] = orderedSources.compactMap { src in
+            guard let wavURL = session.sourceFileURLs[src.sourceTrackID] else { return nil }
+            let duration = src.durationSamples48 > 0 ? Double(src.durationSamples48) / sampleRate : nil
+            return AutomationTrackPlan(
+                id: src.sourceTrackID,
+                sourceURL: wavURL,
+                shortOutputName: src.name,
+                isSelected: true,
+                exclusionZones: zones,
+                durationSeconds: duration
+            )
+        }
+
+        job.sourceFolderPath = session.exchangeDirectory.appendingPathComponent("inputs", isDirectory: true).path
+        job.outputFolderPath = session.outputDirectory.path
+        job.tracks = loadedTracks
+        job.regionEditorTrackID = loadedTracks.first?.id
+        job.step2Tracks = []
+        job.matrixPipelineStep = 1
+        job.saveStep1Outputs = false
+    }
+
+    /// Writes `result.lokexchange` back into the open Mix Exchange directory from final outputs.
+    @discardableResult
+    func emitExchangeResultIfNeeded() throws -> URL? {
+        guard isExchangeMode,
+              let session = exchangeSession,
+              runProgress.phase == .completed else {
+            return nil
+        }
+        let finals = runProgress.producedOutputs.filter {
+            $0.isFinal && FileManager.default.fileExists(atPath: $0.outputURL.path)
+        }
+        var placements: [LokExchangeStemPlacement] = []
+        for item in finals {
+            let mapped = try session.buildPlacements(
+                forSourceTrackID: item.sourceTrackID,
+                stemKind: item.stemKind,
+                stemName: item.stemName,
+                outputWAVURL: item.outputURL,
+                stage: item.stage,
+                isFinal: item.isFinal
+            )
+            placements.append(contentsOf: mapped)
+        }
+        guard !placements.isEmpty else { return nil }
+        _ = try session.writingPlacements(placements)
+        didEmitExchangeResult = true
+        return session.exchangeDirectory.appendingPathComponent("result.lokexchange")
     }
 
     // MARK: - Navigation
 
     var canGoBack: Bool {
-        step != .io && runProgress.phase != .running
+        !isExchangeMode && step != .io && runProgress.phase != .running
     }
 
     var canGoNext: Bool {

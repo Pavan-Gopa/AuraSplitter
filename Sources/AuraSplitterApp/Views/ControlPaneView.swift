@@ -432,7 +432,31 @@ struct ControlPaneView: View {
 }
 
 struct AppLogoView: View {
+    @EnvironmentObject private var updates: UpdateService
+
     var body: some View {
+        if updateWaiting {
+            TimelineView(.animation(minimumInterval: 0.1)) { timeline in
+                let phase = timeline.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: 1.1) / 1.1
+                logo
+                    .frame(width: 30, height: 30)
+                    .opacity(0.3 + 0.7 * abs(1.0 - 2.0 * phase))
+            }
+        } else {
+            logo
+                .frame(width: 30, height: 30)
+        }
+    }
+
+    private var updateWaiting: Bool {
+        switch updates.state {
+        case .available, .readyToInstall: return true
+        default: return false
+        }
+    }
+
+    private var logo: some View {
         Group {
             if let url = Bundle.main.url(forResource: "AuraSplitter_2", withExtension: "svg"),
                let image = NSImage(contentsOf: url) {
@@ -445,8 +469,6 @@ struct AppLogoView: View {
                     .foregroundStyle(.orange)
             }
         }
-        .frame(width: 30, height: 30)
-        .accessibilityHidden(true)
     }
 }
 
