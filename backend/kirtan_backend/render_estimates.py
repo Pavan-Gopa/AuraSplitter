@@ -103,6 +103,7 @@ def estimate_render_time(
     mdxc_overlap: int | None = None,
     chunk_duration: float | None = None,
     speed_mode: str | None = None,
+    quality: dict | None = None,
 ) -> dict[str, Any]:
     duration_seconds = _positive_float(audio_duration_seconds)
     process_preset_id = process_preset_id or ""
@@ -113,10 +114,23 @@ def estimate_render_time(
             reason="missing_duration",
         )
 
+    def matches_processing(sample):
+        if not quality:
+            return True
+        actual = (sample.get("settings") or {}).get("quality") or {}
+        if actual.get("overlap", "legacy") != quality.get("overlap", "legacy"):
+            return False
+        if bool(actual.get("separate_channels")) != bool(quality.get("separate_channels")):
+            return False
+        if model_filename == "Aura-Ensemble.mix":
+            return (list(actual.get("weights", ())) == list(quality.get("weights", ()))
+                    and actual.get("method") == quality.get("method"))
+        return True
+
     samples = [
         sample
         for sample in load_render_benchmarks(model_dir)
-        if sample.get("modelFilename") == model_filename
+        if sample.get("modelFilename") == model_filename and matches_processing(sample)
         and _positive_float(sample.get("secondsPerAudioSecond")) is not None
     ]
     if not samples:

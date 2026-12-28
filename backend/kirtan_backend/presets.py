@@ -22,6 +22,8 @@ class SeparationPreset:
             "summary": self.summary,
             "expectedStems": list(self.expected_stems),
             "usageCount": max(0, int(usage_count)),
+            **({"qualityRunner": entry.architecture}
+               if (entry := MODEL_PACK_BY_ID.get(self.id)) and entry.model_type == "Quality" else {}),
             "postPasses": [
                 {
                     "presetId": post.preset_id,
@@ -237,6 +239,13 @@ PRESETS: dict[str, SeparationPreset] = {
         ),
     ),
 }
+
+
+for _entry in MODEL_PACK_BY_ID.values():
+    if _entry.model_type == "Quality":
+        PRESETS[_entry.id] = SeparationPreset(
+            _entry.id, _entry.title, _entry.filename, _entry.summary, _entry.expected_stems,
+        )
 
 
 def preset_list(model_dir: str | None = None) -> list[dict]:

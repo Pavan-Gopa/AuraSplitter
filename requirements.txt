@@ -3,3 +3,10 @@ pytest==9.1.1
 torch>=2.6
 onnx
 
+# Local inference for additional separation and restoration networks.
+einops>=0.8,<1
+rotary-embedding-torch>=0.8,<0.10
+beartype>=0.19,<1
+safetensors>=0.5,<1
+scipy>=1.14,<2
+soundfile>=0.13,<1

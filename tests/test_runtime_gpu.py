@@ -300,8 +300,9 @@ def test_configure_mlx_memory_applies_limits_with_env(monkeypatch):
     def set_cache_limit(value):
         calls["cache"] = value
 
-    monkeypatch.setattr(mx.metal, "set_memory_limit", set_memory_limit)
-    monkeypatch.setattr(mx.metal, "set_cache_limit", set_cache_limit)
+    limits = mx if hasattr(mx, "set_memory_limit") and hasattr(mx, "set_cache_limit") else mx.metal
+    monkeypatch.setattr(limits, "set_memory_limit", set_memory_limit)
+    monkeypatch.setattr(limits, "set_cache_limit", set_cache_limit)
     monkeypatch.setenv("KIRTAN_MLX_MEMORY_LIMIT_BYTES", "123456")
     monkeypatch.setenv("KIRTAN_MLX_CACHE_LIMIT_BYTES", "654321")
 

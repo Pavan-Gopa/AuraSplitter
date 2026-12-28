@@ -25,6 +25,8 @@ if [[ ! -x ".venv/bin/python" ]]; then
 fi
 "$UV_BIN" pip install --python .venv/bin/python -r requirements.txt
 
+".venv/bin/python" script/setup_networks.py
+
 PYTHONPATH="$ROOT_DIR/backend" .venv/bin/python - <<'PY'
 import mlx.core as mx
 import mlx_audio_separator

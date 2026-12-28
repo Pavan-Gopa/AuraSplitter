@@ -1,0 +1,197 @@
+{
+  "apollo_model.ckpt": {
+    "sha256": "61b93332da9cde13925b2726b0b31167b05bc20030271b19a583ccf76d69354b",
+    "size": 66532080,
+    "url": "https://github.com/deton24/Lew-s-vocal-enhancer-for-Apollo-by-JusperLee/releases/download/1.0/apollo_model.ckpt"
+  },
+  "apollo_model_uni.ckpt": {
+    "sha256": "11433256eca90143d32f1108d156ac756fd0201fbc69e5f736def4062fb52186",
+    "size": 146867952,
+    "url": "https://github.com/deton24/Lew-s-vocal-enhancer-for-Apollo-by-JusperLee/releases/download/uni/apollo_model_uni.ckpt"
+  },
+  "apollo_model_v2.ckpt": {
+    "sha256": "d9255c2f43b467840260dc4c0f99f26bcdb0a7c3523d7b5165d13322ca955b41",
+    "size": 38159792,
+    "url": "https://github.com/deton24/Lew-s-vocal-enhancer-for-Apollo-by-JusperLee/releases/download/2.0/apollo_model_v2.ckpt"
+  },
+  "apollo_mp3_restoration.bin": {
+    "sha256": "99d9af7f1ff20e63c393035513a655392818d66b4d7fc23d658175c1f15e8d76",
+    "size": 66541845,
+    "url": "https://huggingface.co/JusperLee/Apollo/resolve/c68bd80fdd9c0d93d2f4a833cb154624f660a561/pytorch_model.bin"
+  },
+  "bs_karaoke_3stem_giantailab.ckpt": {
+    "sha256": "364964794b0c82c843c53099d80b6ecfee852cf2bf42f098515276c779623bb6",
+    "size": 1295074954,
+    "url": "https://huggingface.co/GiantAILab/YingMusic-SVC/resolve/da6b73938afeb7ede4c8d93ef007af2abb04ef49/bs_roformer.ckpt"
+  },
+  "bs_mega_53stem_accordion_mvsep.ckpt": {
+    "sha256": "aafcbe186aaec0489d28e388d9d1d3c12660c5640a8494bdaf3cbfee60c08c78",
+    "size": 77619808,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_accordion_mvsep.ckpt"
+  },
+  "bs_mega_53stem_accordion_mvsep_config.yaml": {
+    "sha256": "607439c237134692a8bfb4c8777ed54ccd31af834ef16f4a806a1ecfacdf8933",
+    "size": 1572,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_accordion_mvsep_config.yaml"
+  },
+  "bs_mega_53stem_bells_mvsep.ckpt": {
+    "sha256": "6328f387259bb50ef12e36d3ef6cc5703520a0a89cd3bd743cf4f420f87701b8",
+    "size": 77616988,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_bells_mvsep.ckpt"
+  },
+  "bs_mega_53stem_bells_mvsep_config.yaml": {
+    "sha256": "9d30acddfb5c7d4258af035c2b96eef4e9b2ef252e02760710a5cff1887fe977",
+    "size": 1564,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_bells_mvsep_config.yaml"
+  },
+  "bs_mega_53stem_flute_mvsep.ckpt": {
+    "sha256": "65dfa1e2c093165812cbdf8945715e7f71566bc3a8196ecad3edce1d29bb2e45",
+    "size": 77616988,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_flute_mvsep.ckpt"
+  },
+  "bs_mega_53stem_flute_mvsep_config.yaml": {
+    "sha256": "2fca5aef72353b12c965b6cfab5cc416298a9ae4ccf1063f52f8627a236fba3e",
+    "size": 1564,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_flute_mvsep_config.yaml"
+  },
+  "bs_mega_53stem_keys_mvsep.ckpt": {
+    "sha256": "4bc2bde8c5b26d5e22720304deace45dfeaffb2d02dc07922a8f2be17d82c844",
+    "size": 77616219,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_keys_mvsep.ckpt"
+  },
+  "bs_mega_53stem_keys_mvsep_config.yaml": {
+    "sha256": "ca9d5cb14ed0af13efd91e2e0e6ed3b81c2391b013c720f09c62ce6f2ebdfd89",
+    "size": 1562,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_keys_mvsep_config.yaml"
+  },
+  "bs_mega_53stem_organ_mvsep.ckpt": {
+    "sha256": "14c1c2a26fbd5061be85a31a170b6989ba296871895905ea6a1a048d200895ba",
+    "size": 77616988,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_organ_mvsep.ckpt"
+  },
+  "bs_mega_53stem_organ_mvsep_config.yaml": {
+    "sha256": "acb480e37c4590eb47126d79a187aa4e10ab2035ff9840f4d783b118e552090b",
+    "size": 1564,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_organ_mvsep_config.yaml"
+  },
+  "bs_mega_53stem_percussion_mvsep.ckpt": {
+    "sha256": "82187665185d51e6050b4d6afaf45e7acafd85d1eefffd86c47ac0aa601e089f",
+    "size": 77620513,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_percussion_mvsep.ckpt"
+  },
+  "bs_mega_53stem_percussion_mvsep_config.yaml": {
+    "sha256": "583bfe3cfae1db6a8e38205aa61d12f7c96df99c0f8568a69b9a9eb9dc715838",
+    "size": 1574,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_percussion_mvsep_config.yaml"
+  },
+  "bs_mega_53stem_tambourine_mvsep.ckpt": {
+    "sha256": "8e22d5e185ab3db1262f1fc6b98eff22d9f97fc6f6e7f381cacf4624e6b69ad2",
+    "size": 77620513,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_tambourine_mvsep.ckpt"
+  },
+  "bs_mega_53stem_tambourine_mvsep_config.yaml": {
+    "sha256": "8875ea2a842b7a46d707416336930789a879d0ac3e64d3d8b8ad8775f0c0298e",
+    "size": 1574,
+    "url": "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/0677941f9cdfd891a6bc3336229244e197035327/v1/bs_mega_53stem_tambourine_mvsep_config.yaml"
+  },
+  "deformer_m.pt": {
+    "sha256": "71e7349625f591af13ecfb2a6dee3411f80609be7066bb278826ef0952d6f7ae",
+    "size": 610106807,
+    "url": "https://huggingface.co/facebook/DeFormer/resolve/main/deformer_m.pt"
+  },
+  "deformer_s.pt": {
+    "sha256": "b29e871046261030f0d8a589d7d5f6db57b5779897cd9c0c4ede0c9f18dd2718",
+    "size": 184163829,
+    "url": "https://huggingface.co/facebook/DeFormer/resolve/main/deformer_s.pt"
+  },
+  "dereverb_bs_roformer_anvuew_sdr_22.5050.ckpt": {
+    "sha256": "b4dfa4c4aa251c0afc303e5d512d904a1c2255e51d8d0dbfbddb18d740563d42",
+    "size": 204496717,
+    "url": "https://huggingface.co/anvuew/dereverb_bs_roformer/resolve/bd5c6b55a429b4b74ce85fe5dcb690cfe36d91ec/dereverb_bs_roformer_anvuew_sdr_22.5050.ckpt"
+  },
+  "dereverb_bs_roformer_anvuew_sdr_22.5050.yaml": {
+    "sha256": "5022524393c946974ec160df81b82299cd0055fb1f1b51058cb251098d9a01b7",
+    "size": 1969,
+    "url": "https://huggingface.co/anvuew/dereverb_bs_roformer/resolve/bd5c6b55a429b4b74ce85fe5dcb690cfe36d91ec/config.yaml"
+  },
+  "dereverb_room_anvuew.yaml": {
+    "sha256": "c37e3039521d79cd1daff129857f69fa80c6a1f383a0fe8cda757f2dfc5032f8",
+    "size": 1991,
+    "url": "https://huggingface.co/anvuew/dereverb_room/resolve/0b85f5b80b7f779b2dfe80f33a1b35b38af9376d/dereverb_room_anvuew.yaml"
+  },
+  "dereverb_room_anvuew_sdr_13.7432.ckpt": {
+    "sha256": "2edec521f09e26341c1923dc82c8c52dbc86478b42b9999f679535743c970cb3",
+    "size": 118128452,
+    "url": "https://huggingface.co/anvuew/dereverb_room/resolve/0b85f5b80b7f779b2dfe80f33a1b35b38af9376d/dereverb_room_anvuew_sdr_13.7432.ckpt"
+  },
+  "gilliaan_bsspatialroformer_centerwide_v4.ckpt": {
+    "sha256": "96378a70ffa5c0fb2b7886ce8024d205e805c48d629281de8c641c380bf9c535",
+    "size": 980353445,
+    "url": "https://huggingface.co/gilliaan/CenterWide-Models/resolve/f6a0b7a3ff71c307f9f7eff382a725fe1312c9dd/BandSplitSpatialFormer/gilliaan_bsspatialroformer_centerwide_v4.ckpt"
+  },
+  "subroformer_base_4stem.ckpt": {
+    "sha256": "c75764944269195db7ff435bfddc3472f569a454ad7e0d0b1f0537983944d228",
+    "size": 414655864,
+    "url": "https://huggingface.co/archimickey/SubRoformer/resolve/main/checkpoints/subroformer_base_4stem_1400000_ema.safetensors"
+  },
+  "subroformer_base_4stem_finetuned.ckpt": {
+    "sha256": "7b3a681353a343dd5248bc7cc9dff4bd99b0b1cff37ff2fe534ce01c0c63c9d8",
+    "size": 414656000,
+    "url": "https://huggingface.co/archimickey/SubRoformer/resolve/main/checkpoints/subroformer_base_4stem_1400000_ema_perceptual_finetuned_200000.safetensors"
+  },
+  "vocals_238.json": {
+    "sha256": "4abba1d50f79c6ddf9e86e2f32f356a13520f0db0c1c9c9e0271773467d5f5af",
+    "size": 35850,
+    "url": "https://huggingface.co/Cyru5/MedleyVox/resolve/5c9e4e0d909e5a006c992b3422901ed416f4e57f/vocals%20238/vocals.json"
+  },
+  "vocals_238.pth": {
+    "sha256": "793a3cbdadfdee2f833301d925938cd184f08b79d53a7e65c7ff01d5f2c6b4d5",
+    "size": 232997719,
+    "url": "https://huggingface.co/Cyru5/MedleyVox/resolve/5c9e4e0d909e5a006c992b3422901ed416f4e57f/vocals%20238/vocals.pth"
+  },
+  "xlance_bass_mss.ckpt": {
+    "sha256": "c409465e3dccfd83fa34e6a807dbdae2f4f1db24f2f85a0fdc146b6fa828afff",
+    "size": 204411168,
+    "url": "https://huggingface.co/chenxie95/xlance-msr-ckpt/resolve/c275b1fda995b98fc061ce571327f91b2ca666a2/bass_mss.pth"
+  },
+  "xlance_drums_mss.ckpt": {
+    "sha256": "70c01700b7b8ea82555d170d6c3e3e3a1c370b3dedd449e987f5ad5041731171",
+    "size": 204411851,
+    "url": "https://huggingface.co/chenxie95/xlance-msr-ckpt/resolve/c275b1fda995b98fc061ce571327f91b2ca666a2/drums_mss.pth"
+  },
+  "xlance_drums_mss1.ckpt": {
+    "sha256": "7d53b4d663212d748b1450ca9c9d97a13f8b95eeee1ac39cf986bc916f227314",
+    "size": 204412534,
+    "url": "https://huggingface.co/chenxie95/xlance-msr-ckpt/resolve/c275b1fda995b98fc061ce571327f91b2ca666a2/drums_mss1.pth"
+  },
+  "xlance_key_mss.ckpt": {
+    "sha256": "09ec2bcde2f2cbc0001ef444c4854562bdebd8cf62e34d09311da8fc594090a3",
+    "size": 204409973,
+    "url": "https://huggingface.co/chenxie95/xlance-msr-ckpt/resolve/c275b1fda995b98fc061ce571327f91b2ca666a2/key_mss.pth"
+  },
+  "xlance_orch_mss.ckpt": {
+    "sha256": "9093c7f649614e50fd6901b80fae28d4082e846e172c1f340de64c533ceaaf4d",
+    "size": 204411168,
+    "url": "https://huggingface.co/chenxie95/xlance-msr-ckpt/resolve/c275b1fda995b98fc061ce571327f91b2ca666a2/orch_mss.pth"
+  },
+  "xlance_orch_mss1.ckpt": {
+    "sha256": "4971a706c3c6ae12977ce6b984139de7ef01ab4ba4c866b6f48e189c4ac09e69",
+    "size": 204411851,
+    "url": "https://huggingface.co/chenxie95/xlance-msr-ckpt/resolve/c275b1fda995b98fc061ce571327f91b2ca666a2/orch_mss1.pth"
+  },
+  "xlance_perc_mss.ckpt": {
+    "sha256": "12ee577a155221cea86fe190a27409d3f67400fed4f18c5e0bfc31780ec77671",
+    "size": 204411168,
+    "url": "https://huggingface.co/chenxie95/xlance-msr-ckpt/resolve/c275b1fda995b98fc061ce571327f91b2ca666a2/perc_mss.pth"
+  },
+  "xlance_perc_mss1.ckpt": {
+    "sha256": "7329b6a27c5640149556d4f9a4232429bb5c4ef6926d7e00ac5e71e7b042a1ad",
+    "size": 204411851,
+    "url": "https://huggingface.co/chenxie95/xlance-msr-ckpt/resolve/c275b1fda995b98fc061ce571327f91b2ca666a2/perc_mss1.pth"
+  },
+  "xlance_vox_mss.ckpt": {
+    "sha256": "16ffd0f3ba42bc44e6d4a2d597a433b0c8ea4416b9bb77db6bbd89c3836534f6",
+    "size": 204409973,
+    "url": "https://huggingface.co/chenxie95/xlance-msr-ckpt/resolve/c275b1fda995b98fc061ce571327f91b2ca666a2/vox_mss.pth"
+  }
+}

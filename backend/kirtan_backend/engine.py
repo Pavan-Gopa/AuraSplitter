@@ -11,14 +11,16 @@ import threading
 import time
 from collections import OrderedDict
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Callable
 
 from .audio_analysis import analyze_audio, analyze_audio_progressive, _bit_depth_from_stream
 from .ffmpeg_tools import ensure_ffmpeg_on_path, ffmpeg_bin, ffprobe_bin
 from .jobs import SeparationJob
+from .quality_options import QualityOptions
 from .model_catalog import (
+    MODEL_PACK_BY_ID,
     attach_model_pack_to_separator,
     display_name_for_model,
     ensure_model_pack_assets,
@@ -92,6 +94,7 @@ class AudioFormatSpec:
     sample_rate: int | None
     bit_depth: int | None
     codec_name: str | None
+    frames: int | None = None
 
 
 UVR_MODEL_ALIASES = {
@@ -151,6 +154,12 @@ class MlxSeparatorEngine:
         separator = Separator(info_only=True, model_file_dir=self.model_dir)
         attach_model_pack_to_separator(separator)
         simplified = separator.get_simplified_model_list(filter_sort_by="filename")
+        quality_models = [
+            {"filename": entry.filename, "name": entry.title, "type": entry.architecture,
+             "stems": list(entry.expected_stems), "sdr": {},
+             "isDownloaded": self._is_model_downloaded(entry.filename)}
+            for entry in MODEL_PACK_BY_ID.values() if entry.model_type == "Quality"
+        ]
         models: list[dict] = []
         for filename, info in simplified.items():
             models.append(
@@ -165,7 +174,7 @@ class MlxSeparatorEngine:
             )
             if len(models) >= limit:
                 break
-        return models
+        return (models + quality_models)[:limit]
 
     def list_presets(self) -> list[dict]:
         return preset_list(self.model_dir)
@@ -213,6 +222,7 @@ class MlxSeparatorEngine:
             mdxc_overlap=params.get("mdxcOverlap", params.get("mdxc_overlap")),
             chunk_duration=params.get("chunkDuration", params.get("chunk_duration")),
             speed_mode=params.get("speedMode", params.get("speed_mode")),
+            quality=asdict(QualityOptions.parse(params.get("quality"))),
         )
 
     def cancel_current(self, reason: str = "User cancelled current operation") -> dict:
@@ -384,7 +394,7 @@ class MlxSeparatorEngine:
                 start=0.35,
                 end=0.97,
                 stage="separating",
-                message="Running MLX separation",
+                message="Processing audio locally",
                 progress=progress,
                 work=lambda: separator.separate(str(separator_input_path)),
                 expected_seconds=expected_separate,
@@ -419,6 +429,18 @@ class MlxSeparatorEngine:
             source_duration_seconds=source_duration,
             elapsed_seconds=elapsed,
         )
+        if hasattr(separator, "network"):
+            net = separator.network
+            post_run.update(
+                segmentSize=net.size, chunkLabel=f"{net.size / net.rate:.2f} s · {net.rate} Hz",
+                batchSize=1, speedMode=net.entry.backend, overrideModelSegment=False,
+                overlap=separator.factor, overlapLabel=f"{separator.factor}×",
+                estimatedChunks=separator.window_count,
+            )
+            if net.entry.architecture == "Apollo":
+                post_run["overlapLabel"] += f" · Wet {job.quality.wet}%"
+            elif net.entry.architecture == "Ensemble":
+                post_run["overlapLabel"] += f" · {job.quality.method} " + "/".join(map(str, job.quality.weights))
         # Attach the same run stats to each stem for the Results Info UI,
         # and refresh sidecars so Info still works after app restart.
         for file in files:
@@ -443,6 +465,7 @@ class MlxSeparatorEngine:
                 "chunkDuration": job.chunk_duration,
                 "mdxcSegmentSize": job.mdxc_segment_size,
                 "mdxcOverlap": job.mdxc_overlap,
+                "quality": asdict(job.quality),
                 "mdxcBatchSize": resolved_batch_size,
                 "mdxcOverrideModelSegmentSize": job.mdxc_override_model_segment_size,
                 "speedMode": job.speed_mode,
@@ -491,6 +514,8 @@ class MlxSeparatorEngine:
             "estimatedChunks": estimated_chunks,
             "segmentSize": job.mdxc_segment_size,
             "overlap": job.mdxc_overlap,
+            "overlapLabel": job.quality.summary(job),
+            "quality": asdict(job.quality),
             "batchSize": int(resolved_batch_size),
             "batchExplicit": bool(job.mdxc_batch_size_explicit),
             "overrideModelSegment": bool(job.mdxc_override_model_segment_size),
@@ -516,6 +541,11 @@ class MlxSeparatorEngine:
             "auto_tune_batch": False,
         }
         base.update(dict(job.performance_flags or {}))
+        from .roformer_quality import HYPERACE
+        if job.model_filename in HYPERACE or job.quality.separate_channels:
+            # The hybrid head crosses from MLX to MPS once per batch.
+            base["experimental_compile_model_forward"] = False
+            base["experimental_roformer_compile_fullgraph"] = False
         return {
             "speed_mode": job.speed_mode,
             "cache_clear_policy": job.cache_clear_policy,
@@ -534,6 +564,7 @@ class MlxSeparatorEngine:
                 str(job.mdxc_override_model_segment_size),
                 str(resolved_batch),
                 str(job.mdxc_overlap),
+                str(job.quality),
                 str(job.speed_mode or ""),
                 str(job.cache_clear_policy or ""),
                 str(job.write_workers),
@@ -569,8 +600,6 @@ class MlxSeparatorEngine:
     def _get_or_load_separator(
         self, job: SeparationJob, progress: ProgressCallback
     ) -> tuple[object, bool]:
-        from mlx_audio_separator import Separator
-
         fingerprint = self._separator_fingerprint(job, batch_size=self._resolve_mdxc_batch_size(job))
         cached = self._separator_cache.get(fingerprint)
         if cached is not None:
@@ -586,6 +615,32 @@ class MlxSeparatorEngine:
                 job.model_filename,
                 ", ".join(model for _, model in self._separator_cache.values()),
             )
+
+        entry = get_model_pack_entry(job.model_filename)
+        if entry and entry.model_type == "Quality":
+            from .quality_audio import QualitySeparator
+            message = ("Loading " if self._is_model_downloaded(entry.filename) else "Preparing ") + entry.title
+            separator = self._with_heartbeat(
+                start=0.06, end=0.28, stage="loading", message=message, progress=progress,
+                work=lambda: QualitySeparator(entry, self.model_dir, job, self._raise_if_cancelled),
+            )
+        else:
+            separator = self._load_mlx_separator(job, progress)
+        self._raise_if_cancelled()
+        progress("model_ready", "Model ready", 0.30, self.runtime_stats())
+        self._separator_cache[fingerprint] = (separator, job.model_filename)
+        while len(self._separator_cache) > SEPARATOR_CACHE_CAPACITY:
+            _, evicted_model = self._separator_cache.popitem(last=False)
+            self.logger.info(
+                "Evicted cached Separator for %s (capacity %d reached)",
+                evicted_model,
+                SEPARATOR_CACHE_CAPACITY,
+            )
+        return separator, False
+
+    def _load_mlx_separator(self, job, progress):
+        from mlx_audio_separator import Separator
+        from .roformer_quality import configure_mdx
 
         performance_params = self._build_performance_params(job)
         resolved_batch_size = self._resolve_mdxc_batch_size(job)
@@ -631,17 +686,8 @@ class MlxSeparatorEngine:
         )
         self._apply_inline_writer_policy(separator, job.write_workers)
         self._force_separator_batch_size(separator, resolved_batch_size)
-        self._raise_if_cancelled()
-        progress("model_ready", "Model ready", 0.30, self.runtime_stats())
-        self._separator_cache[fingerprint] = (separator, job.model_filename)
-        while len(self._separator_cache) > SEPARATOR_CACHE_CAPACITY:
-            _, evicted_model = self._separator_cache.popitem(last=False)
-            self.logger.info(
-                "Evicted cached Separator for %s (capacity %d reached)",
-                evicted_model,
-                SEPARATOR_CACHE_CAPACITY,
-            )
-        return separator, False
+        configure_mdx(separator, job, self.model_dir)
+        return separator
 
     def _apply_inline_writer_policy(self, separator, write_workers: int = 0) -> None:
         """Ensure inline writer policy (0 workers) survives latency_safe_v3 speed mode."""
@@ -807,7 +853,7 @@ class MlxSeparatorEngine:
                     "-select_streams",
                     "a:0",
                     "-show_entries",
-                    "stream=channels,sample_rate,bits_per_raw_sample,bits_per_sample,sample_fmt,codec_name",
+                    "stream=channels,sample_rate,bits_per_raw_sample,bits_per_sample,sample_fmt,codec_name,duration_ts,time_base",
                     "-of",
                     "json",
                     str(input_path),
@@ -835,6 +881,9 @@ class MlxSeparatorEngine:
             sample_rate=sample_rate,
             bit_depth=bit_depth,
             codec_name=codec_name,
+            frames=(int(stream["duration_ts"]) if stream.get("duration_ts")
+                    and stream.get("time_base") == f"1/{sample_rate}"
+                    and (codec_name or "").startswith(("pcm_", "flac")) else None),
         )
 
     def _conform_outputs_to_source_format(
@@ -852,7 +901,10 @@ class MlxSeparatorEngine:
             needs_sample_rate = source_format.sample_rate is not None and probe.sample_rate != source_format.sample_rate
             needs_bit_depth = source_format.bit_depth is not None and probe.bit_depth != source_format.bit_depth
             needs_codec = target_codec is not None and probe.codec_name != target_codec
-            if needs_channels or needs_sample_rate or needs_bit_depth or needs_codec:
+            align = source_format.frames if source_format.frames and probe.frames and (
+                probe.frames != source_format.frames or needs_sample_rate
+            ) else None
+            if needs_channels or needs_sample_rate or needs_bit_depth or needs_codec or align:
                 self.logger.info(
                     "Conforming output to source format output=%s channels=%s->%s "
                     "sample_rate=%s->%s bit_depth=%s->%s codec=%s->%s",
@@ -872,6 +924,7 @@ class MlxSeparatorEngine:
                     sample_rate=source_format.sample_rate,
                     codec=target_codec,
                     compression_level=job.flac_compression_level if job else None,
+                    **({"frames": align} if align else {}),
                 )
             restored.append(str(path))
         return restored
@@ -1045,6 +1098,7 @@ class MlxSeparatorEngine:
         sample_rate: int | None,
         codec: str | None = None,
         compression_level: int | None = None,
+        frames: int | None = None,
     ):
         temp_path = output_path.with_name(f"{output_path.stem}.format.tmp{output_path.suffix}")
         codec = codec or self._source_audio_format(output_path).codec_name or ("flac" if output_path.suffix.lower() == ".flac" else "pcm_f32le")
@@ -1069,6 +1123,8 @@ class MlxSeparatorEngine:
             command.extend(["-ac", str(channels)])
         if sample_rate is not None:
             command.extend(["-ar", str(sample_rate)])
+        if frames and sample_rate:
+            command.extend(["-af", f"aresample={sample_rate},apad,atrim=end_sample={frames}"])
         command.append(str(temp_path))
         try:
             subprocess.run(command, check=True, capture_output=True, text=True, timeout=None)
@@ -1193,6 +1249,8 @@ class MlxSeparatorEngine:
             ),
             "segmentSize": job.mdxc_segment_size,
             "overlap": job.mdxc_overlap,
+            "overlapLabel": job.quality.summary(job),
+            "quality": asdict(job.quality),
             "batchSize": job.mdxc_batch_size,
             "overrideModelSegment": job.mdxc_override_model_segment_size,
             "speedMode": job.speed_mode,
@@ -1200,6 +1258,10 @@ class MlxSeparatorEngine:
             "flacCompressionLevel": job.flac_compression_level if job.output_format == "FLAC" else None,
         }
         if post_run:
+            for key in ("segmentSize", "overlap", "overlapLabel", "chunkLabel", "batchSize",
+                        "speedMode", "overrideModelSegment", "quality"):
+                if key in post_run:
+                    payload[key] = post_run[key]
             payload.update(
                 {
                     "modelHot": post_run.get("modelHot"),
@@ -1240,6 +1302,11 @@ class MlxSeparatorEngine:
     def _is_model_downloaded(self, filename: str) -> bool:
         entry = get_model_pack_entry(filename)
         if entry:
+            if entry.id == "aura_vocal_ensemble":
+                return all(self._is_model_downloaded(MODEL_PACK_BY_ID[key].filename)
+                           for key in ("hyperace_v2_vocal", "leap_xe_vocal"))
+            if self._converted_model(entry):
+                return True
             if entry.assets:
                 return all((Path(self.model_dir) / asset.filename).is_file() for asset in entry.assets)
             return (Path(self.model_dir) / filename).is_file()
@@ -1273,8 +1340,29 @@ class MlxSeparatorEngine:
             return "Converting model for MLX on first run"
         return "Downloading and converting model for MLX on first run"
 
+    def _converted_model(self, entry):
+        if not entry or entry.model_type != "MDXC" or not entry.config_filename:
+            return None
+        cache = (Path(self.model_dir) / entry.filename).with_suffix(".safetensors")
+        if cache.is_file() and (cache.parent / entry.config_filename).is_file():
+            return cache
+        return None
+
     def _load_model(self, separator, filename: str):
         attach_model_pack_to_separator(separator)
+        entry = get_model_pack_entry(filename)
+        cache = self._converted_model(entry)
+        if cache and not (Path(self.model_dir) / filename).exists():
+            # The library checks the .ckpt path even after a successful conversion.
+            # Point this single load at the real cache file without creating a stub.
+            original = separator.download_model_files
+            try:
+                separator.download_model_files = lambda _: (
+                    filename, "MDXC", entry.title, str(cache), entry.config_filename
+                )
+                return separator.load_model(model_filename=filename)
+            finally:
+                separator.download_model_files = original
         ensure_model_pack_assets(filename, self.model_dir, self.logger)
         return separator.load_model(model_filename=filename)
 
@@ -1376,6 +1464,7 @@ class MlxSeparatorEngine:
                         "chunkDuration": job.chunk_duration,
                         "mdxcSegmentSize": job.mdxc_segment_size,
                         "mdxcOverlap": job.mdxc_overlap,
+                        "quality": asdict(job.quality),
                         "mdxcBatchSize": job.mdxc_batch_size,
                         "mdxcOverrideModelSegmentSize": job.mdxc_override_model_segment_size,
                         "speedMode": job.speed_mode,

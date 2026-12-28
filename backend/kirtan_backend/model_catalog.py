@@ -3,9 +3,12 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+
+from .quality_catalog import ASSETS, quality_entries, verify_asset
 
 
 @dataclass(frozen=True)
@@ -365,6 +368,7 @@ MODEL_PACK_ENTRIES: tuple[ModelCatalogEntry, ...] = (
         checkpoint_url="https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v.1.0.7/denoise_mel_band_roformer_aufr33_sdr_27.9959.ckpt",
         config_url="https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v.1.0.7/model_mel_band_roformer_denoise.yaml",
     ),
+    *quality_entries(ModelCatalogEntry),
 )
 
 
@@ -479,7 +483,7 @@ def _metadata_for_entry(stem: str, entry: ModelCatalogEntry) -> dict:
 def merge_model_pack(grouped: dict) -> dict:
     merged = {key: dict(value) for key, value in grouped.items()}
     for entry in MODEL_PACK_ENTRIES:
-        if not entry.enabled:
+        if not entry.enabled or entry.model_type == "Quality":
             continue
         models = dict(merged.get(entry.model_type, {}))
         models[entry.title] = entry.supported_model_info()
@@ -516,6 +520,7 @@ def ensure_model_pack_assets(
     for asset in entry.assets:
         output_path = destination_dir / asset.filename
         if output_path.is_file():
+            verify_asset(output_path, asset.filename)
             logger.debug("Model pack asset already exists at %s", output_path)
             continue
         logger.info("Downloading model pack asset %s from %s", asset.filename, asset.url)
@@ -523,10 +528,59 @@ def ensure_model_pack_assets(
     return entry
 
 
+def _download_verified(url: str, output: Path):
+    """Retain partial bytes for retries. Only a verified asset becomes visible to loaders."""
+    import requests
+
+    info = ASSETS[output.name]
+    part = output.with_name(f".{output.name}.part")
+    for attempt in range(3):
+        offset = part.stat().st_size if part.is_file() else 0
+        if offset == info["size"]:
+            break
+        if offset > info["size"]:
+            part.unlink()
+            offset = 0
+        try:
+            headers = {"Range": f"bytes={offset}-"} if offset else {}
+            request_url = url
+            if attempt == 1 and url.startswith("https://huggingface.co/"):
+                request_url += "?download=true"
+            with requests.get(request_url, stream=True, timeout=(15, 90), headers=headers) as response:
+                response.raise_for_status()
+                if response.status_code == 206:
+                    if not response.headers.get("Content-Range", "").startswith(f"bytes {offset}-"):
+                        raise ValueError("Unexpected model download range")
+                elif response.status_code != 200:
+                    raise ValueError(f"Unexpected download response {response.status_code}")
+                mode = "ab" if response.status_code == 206 else "wb"
+                with part.open(mode) as handle:
+                    for chunk in response.iter_content(256 * 1024):
+                        if handle.tell() + len(chunk) > info["size"]:
+                            raise ValueError("Download exceeds published size")
+                        handle.write(chunk)
+                if part.stat().st_size == info["size"]:
+                    break
+        except requests.RequestException as exc:
+            if attempt == 2:
+                raise RuntimeError(f"Could not download {output.name}. Retry to resume the download.") from exc
+        time.sleep(attempt + 1)
+    if not part.is_file() or part.stat().st_size != info["size"]:
+        raise RuntimeError(f"Partial download for {output.name}. Retry to resume.")
+    try:
+        verify_asset(part, output.name)
+    except ValueError:
+        part.unlink(missing_ok=True)
+        raise
+    part.replace(output)
+
+
 def _download_asset(url: str, output_path: Path, logger: logging.Logger) -> None:
     import requests
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    if output_path.name in ASSETS:
+        return _download_verified(url, output_path)
     fd, temp_name = tempfile.mkstemp(prefix=f".{output_path.name}.", suffix=".download", dir=str(output_path.parent))
     os.close(fd)
     temp_path = Path(temp_name)

@@ -42,7 +42,7 @@ BACKEND_LABEL="com.pavan.aurasplitter.backend"
 
 cd "$ROOT_DIR"
 
-if [[ ! -x "$ROOT_DIR/.venv/bin/python" ]]; then
+if [[ ! -x "$ROOT_DIR/.venv/bin/python" || ! -f "$ROOT_DIR/.venv/lib/python3.11/site-packages/uvr6/aura-version" ]]; then
   "$ROOT_DIR/script/setup_backend.sh"
 fi
 

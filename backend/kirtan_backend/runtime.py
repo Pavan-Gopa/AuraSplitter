@@ -15,8 +15,8 @@ from .onnx_backend import onnx_runtime_status
 from .render_estimates import model_usage_counts
 
 
-MODEL_SUFFIXES = {".ckpt", ".onnx", ".pth", ".yaml", ".safetensors"}
-SOURCE_MODEL_SUFFIXES = {".ckpt", ".onnx", ".pth"}
+MODEL_SUFFIXES = {".ckpt", ".onnx", ".pth", ".pt", ".bin", ".yaml", ".safetensors"}
+SOURCE_MODEL_SUFFIXES = {".ckpt", ".onnx", ".pth", ".pt", ".bin"}
 SOURCE_PLACEHOLDER_PREFIX = "KirtanSplitter source checkpoint removed after MLX conversion."
 
 
@@ -491,6 +491,8 @@ def _usage_count_for_model(stem: str, metadata: dict, usage_counts: dict[str, in
         f"{stem}.ckpt",
         f"{stem}.onnx",
         f"{stem}.pth",
+        f"{stem}.bin",
+        f"{stem}.pt",
         f"{stem}.yaml",
         stem,
     ]
@@ -609,8 +611,9 @@ def configure_mlx_memory() -> dict:
         return result
 
     try:
-        mx.metal.set_memory_limit(mem_limit)
-        mx.metal.set_cache_limit(cache_limit)
+        limits = mx if hasattr(mx, "set_memory_limit") and hasattr(mx, "set_cache_limit") else mx.metal
+        limits.set_memory_limit(mem_limit)
+        limits.set_cache_limit(cache_limit)
         result["applied"] = True
         result["memoryLimitBytes"] = mem_limit
         result["cacheLimitBytes"] = cache_limit

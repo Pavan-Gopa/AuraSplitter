@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .quality_options import QualityOptions
+
 
 def _bool_param(value) -> bool:
     if isinstance(value, bool):
@@ -36,6 +38,7 @@ class SeparationJob:
     performance_flags: dict = field(default_factory=dict)
     process_preset_id: str = "builtin.default"
     process_preset_title: str = "Default"
+    quality: QualityOptions = field(default_factory=QualityOptions)
 
     @classmethod
     def from_params(cls, params: dict, model_filename: str) -> "SeparationJob":
@@ -71,7 +74,10 @@ class SeparationJob:
             flac_compression_level = 5
 
 
+        if not 1 <= mdxc_overlap <= 16:
+            raise ValueError("Overlap must be between 1 and 16")
         return cls(
+            quality=QualityOptions.parse(params.get("quality")),
             input_path=str(input_path),
             output_dir=str(output_dir),
             model_filename=model_filename,
