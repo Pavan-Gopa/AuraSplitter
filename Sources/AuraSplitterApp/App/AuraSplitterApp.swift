@@ -101,7 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if shouldWink, winkTimer == nil {
             winkTimer = Timer.scheduledTimer(withTimeInterval: 2.4, repeats: true) { [weak self] _ in
-                self?.performWink()
+                Task { @MainActor [weak self] in self?.performWink() }
             }
         } else if !shouldWink, let timer = winkTimer {
             timer.invalidate()

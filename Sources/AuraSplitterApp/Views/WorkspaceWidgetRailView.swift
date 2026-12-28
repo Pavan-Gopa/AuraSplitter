@@ -127,6 +127,7 @@ struct WorkspaceWidgetRailView: View {
                 )
                 MiniGauge(title: "GPU", detail: gpuDetail, value: backend.runtimeStats?.gpu.utilizationPercent ?? 0, tint: .orange)
                 StatusLine(title: "NPU", value: npuDetail, tint: npuTint)
+                    .help(backend.runtimeStats?.coreML?.status ?? "Waiting for Core ML status")
                 StatusLine(title: "Models", value: "\(modelCount)", tint: .secondary)
             }
         }
@@ -170,9 +171,7 @@ struct WorkspaceWidgetRailView: View {
     /// Backend Python process RSS in GB (not system-wide load).
     private var backendRamDetail: String {
         guard let stats = backend.runtimeStats else { return "waiting" }
-        let process = FileHelpers.formattedMemoryBytes(stats.process.rssBytes)
-        let total = FileHelpers.formattedMemoryBytes(stats.memory.totalBytes)
-        return "\(process) of \(total)"
+        return FileHelpers.formattedMemoryBytes(stats.process.rssBytes)
     }
 
     /// Whole-machine unified memory: percent + used/total in Apple-style GB.
@@ -200,7 +199,7 @@ struct WorkspaceWidgetRailView: View {
         if coreML.neuralEngineAllowed {
             return coreML.computeUnits
         }
-        return coreML.status
+        return coreML.status.hasPrefix("unavailable") ? "Unavailable" : coreML.status
     }
 
     private var npuTint: Color {
@@ -259,7 +258,7 @@ struct WorkspaceWidgetRailView: View {
                     }
                 }
             } else {
-                provider.loadObject(ofClass: URL.self) { object, _ in
+                _ = provider.loadObject(ofClass: URL.self) { object, _ in
                     defer { group.leave() }
                     if let url = object {
                         lock.lock()

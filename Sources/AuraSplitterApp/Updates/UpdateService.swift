@@ -192,7 +192,6 @@ final class UpdateService: ObservableObject {
     // MARK: - Notifications
 
     private func notifyUpdateAvailable(_ release: AppReleaseInfo) {
-        guard NSApp.isActive == false || true else { return } // Always surface; gentle.
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert]) { granted, _ in
             guard granted else { return }
@@ -200,7 +199,7 @@ final class UpdateService: ObservableObject {
             content.title = "AuraSplitter \(release.version.displayString) available"
             content.body = "Open AuraSplitter to download and install the update."
             let request = UNNotificationRequest(identifier: "update-\(release.tagName)", content: content, trigger: nil)
-            center.add(request)
+            UNUserNotificationCenter.current().add(request)
         }
     }
 

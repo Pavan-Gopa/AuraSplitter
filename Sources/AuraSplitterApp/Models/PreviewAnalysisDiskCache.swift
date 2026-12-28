@@ -59,18 +59,7 @@ final class PreviewAnalysisDiskCache {
 
     /// Non-blocking variant for use from the main actor.
     func loadAsync(path: String) async -> AudioAnalysis? {
-        await withCheckedContinuation { continuation in
-            queue.async {
-                guard let key = self.cacheKey(forPath: path),
-                      let data = try? Data(contentsOf: self.fileURL(forKey: key)),
-                      let analysis = try? JSONDecoder().decode(AudioAnalysis.self, from: data) else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                self.touch(key)
-                continuation.resume(returning: analysis)
-            }
-        }
+        load(path: path)
     }
 
     /// Persists `analysis` to disk and updates the LRU index, evicting as needed.
@@ -87,23 +76,7 @@ final class PreviewAnalysisDiskCache {
 
     /// Non-blocking variant for use from the main actor.
     func storeAsync(_ analysis: AudioAnalysis) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            queue.async {
-                guard let key = self.cacheKey(forPath: analysis.path) else {
-                    continuation.resume()
-                    return
-                }
-                let fileURL = self.fileURL(forKey: key)
-                guard let data = try? JSONEncoder().encode(analysis) else {
-                    continuation.resume()
-                    return
-                }
-                try? data.write(to: fileURL, options: .atomic)
-                self.upsert(key: key, sizeBytes: data.count)
-                self.enforceLimits()
-                continuation.resume()
-            }
-        }
+        store(analysis)
     }
 
     /// Removes any cached entry for `path`.
